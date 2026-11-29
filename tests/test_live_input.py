@@ -2,7 +2,7 @@
 
 import json
 
-from agentkit.adapters import agent
+from agentkit.adapters import agent, live
 from test_budget import write_budget
 from test_live import fake_client, live_run as simple_run  # noqa: F401 (the fixture)
 from test_tool_agent import MODEL, PRICE, ROOMY, fake, live_run as tools_run, workload  # noqa: F401 (the fixtures)
@@ -22,13 +22,20 @@ def with_a_follow_up(workload):
     return workload
 
 
-def test_live_sends_the_question_alone_with_no_system_text_and_no_history(workload, fake_client, monkeypatch):
+def test_live_sends_the_question_alone_and_no_history(workload, fake_client, monkeypatch):
     with_a_follow_up(workload)
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     monkeypatch.setenv("AGENTKIT_ANTHROPIC_API_KEY", "not-a-real-key")
     assert simple_run(workload, "--live") == 0
     assert [call["prompt"] for call in fake_client] == ["Which invoices did customer 1 receive?", "And what was its total?", "Who is customer 2?"]
     assert HISTORY_TEXT not in json.dumps(fake_client)
+
+
+def test_the_live_clients_request_body_has_no_system_text(monkeypatch):
+    bodies = []
+    monkeypatch.setattr(live.AnthropicClient, "send", lambda self, body, seconds=live.DEADLINE_SECONDS: bodies.append(body))
+    live.AnthropicClient("not-a-real-key").complete(MODEL, "Who is customer 2?", 64)
+    assert bodies == [{"model": MODEL, "max_tokens": 64, "messages": [{"role": "user", "content": "Who is customer 2?"}]}]
 
 
 def test_live_tools_sends_the_workloads_system_text_and_the_question_but_no_history(workload, fake):
