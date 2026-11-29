@@ -238,7 +238,7 @@ def reply(**fields) -> dict:
 def test_the_client_parses_text_tokens_and_stop_reason_and_sets_a_timeout(monkeypatch):
     seen = {}
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         seen.update(timeout=timeout, body=json.loads(request.data))
         return FakeResponse(json.dumps(reply(content=[{"type": "thinking", "thinking": ""}, {"type": "text", "text": "Hel"}, {"type": "text", "text": "lo"}])).encode())
 
@@ -262,13 +262,13 @@ def test_the_client_parses_text_tokens_and_stop_reason_and_sets_a_timeout(monkey
     pytest.param(b"", id="empty-body"),
 ])
 def test_a_reply_that_is_not_the_apis_raises_malformed_reply(monkeypatch, body):
-    monkeypatch.setattr(live.urllib.request, "urlopen", lambda request, timeout: FakeResponse(body))
+    monkeypatch.setattr(live.urllib.request, "urlopen", lambda request, timeout, context=None: FakeResponse(body))
     with pytest.raises(live.MalformedReply):
         live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
 
 
 def test_a_malformed_reply_with_readable_usage_keeps_its_tokens(monkeypatch):
-    monkeypatch.setattr(live.urllib.request, "urlopen", lambda request, timeout: FakeResponse(json.dumps(reply(content="x")).encode()))
+    monkeypatch.setattr(live.urllib.request, "urlopen", lambda request, timeout, context=None: FakeResponse(json.dumps(reply(content="x")).encode()))
     with pytest.raises(live.MalformedReply) as raised:
         live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
     assert (raised.value.input_tokens, raised.value.output_tokens) == (3, 4)
@@ -278,7 +278,7 @@ def test_an_attempt_that_outlasts_the_deadline_times_out_however_slowly_its_repl
     release = threading.Event()
     monkeypatch.setattr(live, "DEADLINE_SECONDS", 0.05)
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         release.wait(5)  # a provider that keeps the connection open, under every socket timeout
         return FakeResponse(json.dumps(reply()).encode())
 
@@ -291,7 +291,7 @@ def test_an_attempt_that_outlasts_the_deadline_times_out_however_slowly_its_repl
 
 
 def test_an_http_status_reaches_the_adapter_as_the_http_error(monkeypatch):
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         raise http_error(429, retry_after="2")
 
     monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
@@ -355,6 +355,50 @@ def test_a_request_that_never_reached_the_provider_is_charged_nothing(five_cases
         assert (code, first["metadata"]["charged_tokens"], first["metadata"]["attempts"]) == (0, 30, 2)
     else:
         assert (code, first["metadata"]["charged_tokens"], first["metadata"]["attempts"]) == (1, 0, 1)
+
+
+def test_a_tls_error_while_reading_the_reply_is_charged_its_whole_bound(five_cases, replies, tmp_path):
+    bound = len("Question 1?") + live.FRAMING_TOKENS
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    # Raised by getresponse() or read(): the request was written, and the provider may have processed and billed it.
+    replies.play(ssl.SSLEOFError("EOF occurred in violation of protocol"), ssl.SSLError("record layer failure"))
+    assert live_run(five_cases, "--live") == 0
+    [record] = read_records()
+    first = exported(record["run_id"], tmp_path / "out")[0]
+    assert (first["metadata"]["charged_tokens"], first["metadata"]["attempts"]) == (2 * (bound + live.MAX_OUTPUT_TOKENS) + 30, 3)
+
+
+def test_a_tls_error_while_writing_the_request_after_the_handshake_is_charged_its_whole_bound():
+    # urlopen wraps an error of the request's sending in a URLError; past the handshake, the bytes may have reached the provider.
+    assert not live.never_sent(urllib.error.URLError(ssl.SSLEOFError("EOF occurred in violation of protocol")))
+    assert not live.never_sent(ssl.SSLEOFError("EOF occurred in violation of protocol"))
+
+
+def test_a_failed_tls_handshake_is_marked_as_never_sent():
+    client, server = socket.socketpair()
+    try:
+        server.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")  # not TLS: the client's handshake fails before any request is written
+        server.shutdown(socket.SHUT_WR)
+        with pytest.raises(ssl.SSLError) as raised:
+            live.tls_context().wrap_socket(client, server_hostname="api.anthropic.com")
+    finally:
+        client.close()
+        server.close()
+    assert not isinstance(raised.value, ssl.SSLCertVerificationError)
+    assert live.never_sent(urllib.error.URLError(raised.value))
+
+
+def test_the_client_sends_through_the_marking_tls_context(monkeypatch):
+    seen = {}
+
+    def urlopen(request, timeout, context):
+        seen["context"] = context
+        return FakeResponse(json.dumps(reply()).encode())
+
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
+    assert seen["context"].verify_mode == ssl.CERT_REQUIRED and seen["context"].check_hostname
+    assert issubclass(seen["context"].sslsocket_class, live.MarkedHandshake)
 
 
 def test_a_malformed_reply_with_tokens_records_them_and_one_without_is_charged_its_bound(five_cases, replies, tmp_path):

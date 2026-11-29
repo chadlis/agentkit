@@ -141,6 +141,25 @@ def within_deadline(work, seconds: float = DEADLINE_SECONDS):
     return box["value"]
 
 
+class MarkedHandshake(ssl.SSLSocket):
+    """A TLS socket whose failed handshake marks its error `before_request`: no byte of the request was written, so the provider cannot have processed it."""
+
+    def do_handshake(self, *args, **kwargs):
+        try:
+            return super().do_handshake(*args, **kwargs)
+        except ssl.SSLError as error:
+            error.before_request = True
+            raise
+
+
+def tls_context() -> ssl.SSLContext:
+    """The default verifying context, whose sockets mark a failed handshake (`MarkedHandshake`)."""
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(["http/1.1"])
+    context.sslsocket_class = MarkedHandshake
+    return context
+
+
 class AnthropicClient:
     """One attempt at the Messages API through the standard library. Only the live adapters call it, through `Meter.attempt`, which retries."""
 
@@ -157,7 +176,7 @@ class AnthropicClient:
         )
 
         def attempt() -> bytes:
-            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS, context=tls_context()) as response:
                 return response.read()
 
         return parse_reply(within_deadline(attempt, min(seconds, DEADLINE_SECONDS)))
@@ -214,8 +233,13 @@ def _cause(error: BaseException) -> BaseException:
 
 
 def never_sent(error: BaseException) -> bool:
-    """True when the request cannot have reached the provider: the name did not resolve, the connection was refused, or TLS failed."""
-    return isinstance(_cause(error), (socket.gaierror, ConnectionRefusedError, ssl.SSLError))
+    """True when the request cannot have reached the provider: the name did not resolve, the connection was refused, or the TLS handshake failed (its certificate included).
+
+    A TLS error after the handshake (while the request is written, or the reply read) is not: the provider may have processed the request."""
+    cause = _cause(error)
+    if isinstance(cause, ssl.SSLError):
+        return isinstance(cause, ssl.SSLCertVerificationError) or getattr(cause, "before_request", False) is True
+    return isinstance(cause, (socket.gaierror, ConnectionRefusedError))
 
 
 def retry_wait(error: BaseException, attempt: int) -> float | None:
