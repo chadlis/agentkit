@@ -75,10 +75,15 @@ def _committed_budget(directory: Path, commit: str) -> budget.Budget:
 
 
 def _committed_acceptance(directory: Path, commit: str) -> rules.Acceptance | None:
-    """The acceptance rule committed at `commit`, or None when that commit holds no acceptance file."""
+    """The acceptance rule committed at `commit`, or None when that commit holds no acceptance file; any other Git failure closes the gate."""
+    listed = _git(directory, "ls-tree", "--full-tree", "--name-only", commit, "--", rules.ACCEPTANCE_FILE)
+    if listed.returncode:
+        raise readings.RecordError("the committed acceptance rule is unavailable")
+    if listed.stdout.strip() != rules.ACCEPTANCE_FILE.encode("ascii"):
+        return None
     snapshot = _git(directory, "show", f"{commit}:{rules.ACCEPTANCE_FILE}")
     if snapshot.returncode:
-        return None
+        raise readings.RecordError("the committed acceptance rule is unavailable")
     return rules.parse_acceptance(snapshot.stdout, f"{commit}:{rules.ACCEPTANCE_FILE}")
 
 

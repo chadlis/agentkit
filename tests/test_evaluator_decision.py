@@ -154,3 +154,18 @@ def test_the_workflow_publishes_the_review_receipt_with_the_aggregate_report():
     workflow = yaml.safe_load((ROOT / ".github/workflows/evaluator.yml").read_text(encoding="utf-8"))
     upload = next(step for step in workflow["jobs"]["held-out-reading"]["steps"] if step.get("with", {}).get("name") == "aggregate")
     assert upload["with"]["path"].split() == ["published/aggregate.json", "published/aggregate.md", "published/review.json"]
+
+
+def test_a_git_failure_reading_the_acceptance_rule_closes_the_gate_instead_of_refusing_the_reservation(history, monkeypatch):
+    directory, append = history
+    append(reserve("first", 1))
+    real = reservations._git
+
+    def failing(where, *args):
+        if rules.ACCEPTANCE_FILE in args:
+            return reservations.subprocess.CompletedProcess(args, 128, b"", b"fatal")
+        return real(where, *args)
+
+    monkeypatch.setattr(reservations, "_git", failing)
+    with pytest.raises(readings.RecordError, match="acceptance"):
+        authorise(directory)

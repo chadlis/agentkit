@@ -28,6 +28,11 @@ from test_conduct import files_holding
 from test_dev_end_to_end import ROOT, agentkit_command, hypotrail_command, kit_clone
 
 SCHEMA = ROOT / "contracts" / "kit-aggregate-1" / "aggregate.schema.json"
+REVIEW_SCHEMA = ROOT / "contracts" / "agent-evaluation-review-1" / "review.schema.json"
+
+
+def review_errors(review: dict) -> list[str]:
+    return [error.message for error in jsonschema.Draft202012Validator(json.loads(REVIEW_SCHEMA.read_text(encoding="utf-8"))).iter_errors(review)]
 JOB_SHA = "a8" * 20
 HELD_OUT_FIXTURE = "a8-held-out"
 # What GitHub Actions sets in a job of the evaluator workflow, imitated.
@@ -177,7 +182,7 @@ def test_a_reading_in_an_imitated_evaluator_job_publishes_an_aggregate_report_th
     assert decisions.lines() == []
     # Its verdict is a proxy Decision in the job's Study, under the committed acceptance rule, with a non-empty source.
     review = json.loads((out / "review.json").read_text(encoding="utf-8"))
-    assert review["schema_version"] == "agent-evaluation-review/1"
+    assert review_errors(review) == []
     assert (review["author"], review["rule"], review["aggregate"], review["value"], review["at_least"]) == (
         "proxy", ACCEPTANCE["rule"], ACCEPTANCE["aggregate"], 0.0, ACCEPTANCE["at_least"],
     )
@@ -200,6 +205,7 @@ def test_a_reading_whose_answers_meet_the_threshold_records_an_accepted_proxy_de
     values = {item["name"]: item["value"] for item in json.loads((out / "aggregate.json").read_text(encoding="utf-8"))["aggregates"]}
     assert review["value"] == values[ACCEPTANCE["aggregate"]] >= ACCEPTANCE["at_least"]
     assert (review["author"], review["option"]) == ("proxy", "accepted")
+    assert review_errors(review) == []
 
 
 def test_the_job_refuses_a_decision_hypotrail_did_not_record_as_proxy_under_its_source(workload_dir, tmp_path):
