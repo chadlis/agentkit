@@ -4,6 +4,9 @@ import email.message
 import http.client
 import io
 import json
+import socket
+import ssl
+import threading
 import urllib.error
 from collections import Counter
 from types import SimpleNamespace
@@ -241,7 +244,7 @@ def test_the_client_parses_text_tokens_and_stop_reason_and_sets_a_timeout(monkey
 
     monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
     completion = live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
-    assert completion == live.Completion("Hello", 3, 4, "end_turn")
+    assert (completion.text, completion.input_tokens, completion.output_tokens, completion.stop_reason) == ("Hello", 3, 4, "end_turn")
     assert seen["timeout"] == live.TIMEOUT_SECONDS and seen["body"]["max_tokens"] == 64
 
 
@@ -271,17 +274,20 @@ def test_a_malformed_reply_with_readable_usage_keeps_its_tokens(monkeypatch):
     assert (raised.value.input_tokens, raised.value.output_tokens) == (3, 4)
 
 
-def test_a_reply_that_trickles_past_the_deadline_times_out(monkeypatch):
-    clock = iter([0.0, live.DEADLINE_SECONDS + 1, live.DEADLINE_SECONDS + 2])
-    monkeypatch.setattr(live, "monotonic", lambda: next(clock))
+def test_an_attempt_that_outlasts_the_deadline_times_out_however_slowly_its_reply_trickles(monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(live, "DEADLINE_SECONDS", 0.05)
 
-    class Slow(FakeResponse):
-        def read(self, size=-1):
-            return super().read(min(size, 8) if size and size > 0 else 8)
+    def urlopen(request, timeout):
+        release.wait(5)  # a provider that keeps the connection open, under every socket timeout
+        return FakeResponse(json.dumps(reply()).encode())
 
-    monkeypatch.setattr(live.urllib.request, "urlopen", lambda request, timeout: Slow(json.dumps(reply()).encode()))
-    with pytest.raises(TimeoutError):
-        live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    try:
+        with pytest.raises(TimeoutError):
+            live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
+    finally:
+        release.set()
 
 
 def test_an_http_status_reaches_the_adapter_as_the_http_error(monkeypatch):
@@ -292,3 +298,100 @@ def test_an_http_status_reaches_the_adapter_as_the_http_error(monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as raised:
         live.AnthropicClient("not-a-real-key").complete(MODEL, "Hi?", 64)
     assert raised.value.code == 429
+
+
+def test_a_client_error_marked_retryable_is_retried(five_cases, replies):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(http_error(400, x_should_retry="true"))
+    assert live_run(five_cases, "--live") == 0
+    assert len(replies.waits) == 1
+
+
+def test_retry_after_as_an_http_date_and_on_a_5xx_is_respected(five_cases, replies):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    import email.utils
+    from datetime import UTC, datetime, timedelta
+    replies.play(http_error(529, retry_after="2"), http_error(429, retry_after=email.utils.format_datetime(datetime.now(UTC) + timedelta(seconds=30), usegmt=True)))
+    assert live_run(five_cases, "--live") == 0
+    assert replies.waits[0] == 2.0 and 25 < replies.waits[1] <= 30
+
+
+def test_a_client_error_line_keeps_the_status_and_the_providers_error(five_cases, replies, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    body = json.dumps({"type": "error", "error": {"type": "not_found_error", "message": "model: claude-fake-model"}}).encode()
+    error = urllib.error.HTTPError(live.MESSAGES_URL, 404, "Not Found", email.message.Message(), io.BytesIO(body))
+    replies.play(error)
+    assert live_run(five_cases, "--live") == 1
+    [record] = read_records()
+    metadata = exported(record["run_id"], tmp_path / "out")[0]["metadata"]
+    assert (metadata["http_status"], metadata["provider_error_type"], metadata["provider_error_message"]) == (404, "not_found_error", "model: claude-fake-model")
+
+
+def test_every_live_line_says_what_its_attempts_charged_the_ceiling(five_cases, replies, tmp_path):
+    bound = len("Question 1?") + live.FRAMING_TOKENS
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(TimeoutError("timed out"), http_error(429))
+    assert live_run(five_cases, "--live") == 0
+    [record] = read_records()
+    lines = exported(record["run_id"], tmp_path / "out")
+    # The timed-out attempt is charged its bound, the 429 nothing, the answer its 30 tokens.
+    assert lines[0]["metadata"]["charged_tokens"] == bound + live.MAX_OUTPUT_TOKENS + 30
+    assert lines[0]["usage"][MODEL]["tokens"] == 30
+    assert [line["metadata"]["charged_tokens"] for line in lines[1:]] == [30] * 4
+
+
+@pytest.mark.parametrize(("cause", "retried"), [
+    pytest.param(socket.gaierror("name does not resolve"), True, id="dns"),
+    pytest.param(ConnectionRefusedError("refused"), True, id="refused"),
+    pytest.param(ssl.SSLCertVerificationError("certificate verify failed"), False, id="certificate"),
+])
+def test_a_request_that_never_reached_the_provider_is_charged_nothing(five_cases, replies, tmp_path, cause, retried):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(urllib.error.URLError(cause))
+    code = live_run(five_cases, "--live")
+    [record] = read_records()
+    first = exported(record["run_id"], tmp_path / "out")[0]
+    if retried:
+        assert (code, first["metadata"]["charged_tokens"], first["metadata"]["attempts"]) == (0, 30, 2)
+    else:
+        assert (code, first["metadata"]["charged_tokens"], first["metadata"]["attempts"]) == (1, 0, 1)
+
+
+def test_a_malformed_reply_with_tokens_records_them_and_one_without_is_charged_its_bound(five_cases, replies, tmp_path):
+    bound = len("Question 1?") + live.FRAMING_TOKENS
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(live.MalformedReply("no blocks", 3, 4))
+    live_run(five_cases, "--live")
+    [record] = read_records()
+    line = exported(record["run_id"], tmp_path / "out")[0]
+    assert (line["usage"][MODEL]["tokens"], line["metadata"]["charged_tokens"]) == (7, 7)
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(live.MalformedReply("not JSON"))
+    live_run(five_cases, "--live")
+    line = exported(read_records()[-1]["run_id"], tmp_path / "again")[0]
+    assert (line["usage"][MODEL]["tokens"], line["metadata"]["charged_tokens"]) == (None, bound + live.MAX_OUTPUT_TOKENS)
+
+
+def test_an_unexpected_client_error_is_a_failed_line_and_a_closed_run_not_a_crash(five_cases, replies, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    replies.play(UnicodeEncodeError("latin-1", "é", 0, 1, "not latin-1"))
+    assert live_run(five_cases, "--live") == 1
+    [record] = read_records()
+    assert (record["status"], record["reason"]) == ("failed", "provider_error")
+    assert exported(record["run_id"], tmp_path / "out")[0]["metadata"]["reason"] == "provider_error"
+
+
+@pytest.mark.parametrize("key", ["with space", "line\nbreak", "caf\u00e9"])
+def test_a_key_a_header_cannot_carry_is_refused_before_any_call(five_cases, replies, monkeypatch, key):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    monkeypatch.setenv(KEY_VARIABLE, key)
+    assert (live_run(five_cases, "--live"), len(replies.calls), read_records()) == (2, 0, [])
+
+
+def test_cache_tokens_are_priced_at_the_dearer_cache_rate(monkeypatch):
+    body = json.dumps(reply(usage={"input_tokens": 10, "output_tokens": 0, "cache_read_input_tokens": 100})).encode()
+    completion = live.parse_reply(body)
+    assert (completion.input_tokens, completion.cache_tokens) == (110, 100)
+    meter = live.Meter(MODEL, live.Ceiling(5, 10000, 1.0), live.Price(1.0, 5.0))
+    tokens, cost = meter.charge(completion.input_tokens, completion.output_tokens, completion.cache_tokens)
+    assert tokens == 110 and cost == pytest.approx((10 + 100 * live.CACHE_PRICE_FACTOR) / 1e6)
