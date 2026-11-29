@@ -323,3 +323,15 @@ def test_the_evaluator_reads_the_main_snapshot_before_the_protected_workload_wit
     assert steps[ledger[0]]["with"] == {"ref": "refs/heads/main", "path": "budget-checkout", "fetch-depth": 0, "persist-credentials": False}
     evaluate = next(step for step in steps if "agentkit evaluate" in step.get("run", ""))
     assert "--reservations-checkout budget-checkout" in evaluate["run"]
+
+
+@pytest.mark.parametrize("key", ["question", "raw_answer", "reference_text", "case_id"])
+def test_the_committed_record_refuses_an_event_that_carries_held_out_text(tmp_path, key):
+    # The record holds metadata only: an event with any other key closes the gate before a Workload is retrieved.
+    history = tmp_path / "budget-checkout"
+    append = reservation_history(history)
+    append({"kind": "reserve", "candidate": "concise", "configuration_digest": "0" * 64, "job_commit": JOB_COMMIT,
+            "hypotrail_commit": HYPOTRAIL_COMMIT, "job_run": "https://github.com/chadlis/agentkit/actions/runs/123", key: "synthetic text"})
+    with pytest.raises(readings.RecordError, match="invalid metadata"):
+        reservations.authorise(history, budget.load(), candidate="concise", run="https://github.com/chadlis/agentkit/actions/runs/123",
+                               attempt="1", job_commit=JOB_COMMIT, hypotrail_commit=HYPOTRAIL_COMMIT)

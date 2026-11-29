@@ -18,7 +18,7 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from agentkit import conductor, decisions, evaluator_job, readings
+from agentkit import budget, conductor, decisions, evaluator_job, readings, reservations
 from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import WorkloadError
 from agentkit.cli import main
@@ -437,3 +437,75 @@ def test_a_fixture_line_the_job_cannot_replay_is_refused_with_exit_2_without_nam
     shown = (case_id in printed.out) + (case_id in printed.err)
     assert shown == 0
     assert read_records() == []
+
+
+def runner(tmp_path: Path, name: str) -> Path:
+    """A fresh runner's working directory: the versioned files of the checkout, and no ledger."""
+    directory = tmp_path / name
+    directory.mkdir()
+    for versioned in ("budget.json", "stops.json"):
+        shutil.copyfile(ROOT / versioned, directory / versioned)
+    return directory
+
+
+def dispatch(workload_dir: Path, history: Path, run_id: str, candidate: str, work: Path) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess | None]:
+    """The two kit steps of `evaluator.yml`, as job run `run_id` would run them on a fresh runner against the committed reservation history `history`: the preflight `agentkit verify-reservation`, then, when it passes, `agentkit evaluate`."""
+    run = lambda *arguments: subprocess.run([*agentkit_command(), *arguments], cwd=work, env=environment({"GITHUB_RUN_ID": run_id}), capture_output=True, text=True, timeout=600)
+    preflight = run("verify-reservation", "--candidate", candidate, "--hypotrail-commit", evaluator_job.checkout_commit(workload_dir), "--reservations-checkout", str(history))
+    if preflight.returncode != 0:
+        return preflight, None
+    return preflight, run("evaluate", "--workload-dir", str(workload_dir), "--candidate", candidate, "--out", str(work / "published"), "--reservations-checkout", str(history))
+
+
+def reserve(workload_dir: Path, candidate: str, run_id: str, hypotrail_commit: str | None = None) -> dict:
+    return {
+        "kind": "reserve", "candidate": candidate,
+        "configuration_digest": readings.digest(ScriptedAdapter(workload_dir / "fixtures" / f"answers-{candidate}.jsonl").settings),
+        "job_commit": JOB_SHA, "hypotrail_commit": hypotrail_commit or evaluator_job.checkout_commit(workload_dir),
+        "job_run": f"https://github.com/chadlis/agentkit/actions/runs/{run_id}",
+    }
+
+
+def test_a_second_dispatch_of_a_read_candidate_on_a_fresh_runner_is_refused_by_the_committed_record_with_exit_8(workload_dir, tmp_path):
+    # chadlis/agentkit#25: each job run starts with an empty ledger; only the committed reservation history carries the count.
+    hypotrail_command()
+    history = tmp_path / "budget-checkout"
+    append = reservation_history(history)
+    append(reserve(workload_dir, "concise", "123"))
+    first = runner(tmp_path, "runner-123")
+    _, done = dispatch(workload_dir, history, "123", "concise", first)
+    assert done.returncode == 0, done.stdout + done.stderr
+    append(reserve(workload_dir, "concise", "124"))
+    second = runner(tmp_path, "runner-124")
+    # The preflight refuses before the job checks out the Workload, and the reading never starts.
+    preflight, done = dispatch(workload_dir, history, "124", "concise", second)
+    assert (preflight.returncode, done) == (8, None), preflight.stdout + preflight.stderr
+    assert published(second / "published") == []
+    assert [(record["status"], record.get("reason")) for record in read_records(second / "ledger")] == [("refused", "held_out_readings")]
+
+
+def test_a_candidate_made_after_the_first_reading_is_refused_on_a_fresh_runner_with_exit_8(workload_dir, tmp_path):
+    hypotrail_command()
+    copy, _ = held_out_workload(workload_dir, tmp_path)
+    history = tmp_path / "budget-checkout"
+    append = reservation_history(history)
+    append(reserve(copy, "concise", "123"))
+    _, done = dispatch(copy, history, "123", "concise", runner(tmp_path, "runner-123"))
+    assert done.returncode == 0, done.stdout + done.stderr
+    # A new fixture, committed in the Workload's checkout after the first reading, with settings no earlier Candidate has.
+    late = [{**json.loads(line), "settings": {"configuration": "a8-late"}} for line in (copy / "fixtures" / "answers-concise.jsonl").read_text(encoding="utf-8").splitlines()]
+    (copy / "fixtures" / "answers-a8-late.jsonl").write_text("".join(json.dumps(line) + "\n" for line in late), encoding="utf-8")
+    git(copy.parent, "add", "--all")
+    git(copy.parent, "commit", "--quiet", "-m", "A Candidate made after the first reading")
+    append(reserve(copy, "a8-late", "124"))
+    second = runner(tmp_path, "runner-124")
+    # Its reservation is admitted, so the preflight passes; the reading refuses before it opens the fixture.
+    preflight, done = dispatch(copy, history, "124", "a8-late", second)
+    assert preflight.returncode == 0, preflight.stdout + preflight.stderr
+    assert done.returncode == 8, done.stdout + done.stderr
+    assert published(second / "published") == []
+    assert [(record["status"], record.get("reason")) for record in read_records(second / "ledger")] == [("refused", "made_after_first_reading")]
+    # The admitted reservation keeps its place spent (D-234): replay still grants it a permit.
+    permit = reservations.authorise(history, budget.load(ROOT / "budget.json"), candidate="a8-late", run="https://github.com/chadlis/agentkit/actions/runs/124",
+                                    attempt="1", job_commit=JOB_SHA, hypotrail_commit=evaluator_job.checkout_commit(copy))
+    assert permit.earlier_candidates == ("concise",)
