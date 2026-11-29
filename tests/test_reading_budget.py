@@ -60,7 +60,8 @@ def synthetic_job(monkeypatch, tmp_path):
 
     def inside(*args):
         seen.append("entered")
-        return Counter(produced=1), {"aggregates": [], "observation_set_ids": [], "assessment_ids": []}
+        review = {"proxy_decision_id": "synthetic", "option": "not_accepted", "rule": "synthetic", "aggregate": "synthetic", "value": None, "at_least": 0.5, "source": "synthetic"}
+        return Counter(produced=1), {"aggregates": [], "observation_set_ids": [], "assessment_ids": []}, review
 
     monkeypatch.setattr(evaluator_job, "_inside", inside)
 

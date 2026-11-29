@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from agentkit import budget, readings
+from agentkit import budget, readings, rules
 from agentkit.conductor import CONFIGURATION
 
 RECORD = "reservations.jsonl"
@@ -24,6 +24,9 @@ class Permit:
     configuration_digest: str
     first_hypotrail_commit: str
     earlier_candidates: tuple[str, ...]
+    # The main commit the reservation entered the history at, and the acceptance rule committed there.
+    reservation_commit: str
+    acceptance: rules.Acceptance
 
 
 def _git(directory: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
@@ -69,6 +72,14 @@ def _committed_budget(directory: Path, commit: str) -> budget.Budget:
     if snapshot.returncode:
         raise budget.BudgetError("the committed reservation budget is unavailable")
     return budget.parse(snapshot.stdout, location)
+
+
+def _committed_acceptance(directory: Path, commit: str) -> rules.Acceptance | None:
+    """The acceptance rule committed at `commit`, or None when that commit holds no acceptance file."""
+    snapshot = _git(directory, "show", f"{commit}:{rules.ACCEPTANCE_FILE}")
+    if snapshot.returncode:
+        return None
+    return rules.parse_acceptance(snapshot.stdout, f"{commit}:{rules.ACCEPTANCE_FILE}")
 
 
 def _well_formed(event) -> bool:
@@ -161,6 +172,8 @@ def authorise(
     candidates = set()
     configurations = set()
     returned = set()
+    entered = {}
+    acceptances = {}
     for commit, event in _history(directory, head):
         event_run = event["job_run"]
         event_identity = RUN.fullmatch(event_run)
@@ -182,12 +195,21 @@ def authorise(
         if policy.held_out_readings != 1:
             refused[event_run] = ("held_out_readings", "the committed budget did not allow one protected reading per Candidate")
             continue
+        acceptance = _committed_acceptance(directory, commit)
+        if acceptance is None or not acceptance.fixed:
+            refused[event_run] = ("reading_reservation", "this dispatch was reserved before the owner fixed the acceptance threshold")
+            continue
+        if admitted and acceptance.digest != next(iter(acceptances.values())).digest:
+            refused[event_run] = ("acceptance_changed", "the acceptance rule differs from the one fixed before the first reading")
+            continue
         if len(admitted) - len(returned) >= policy.held_out_total_readings:
             refused[event_run] = (budget.TOTAL_READINGS, "the protected reading budget is spent")
             continue
         candidates.add(event["candidate"])
         configurations.add(event["configuration_digest"])
         admitted[event_run] = event
+        entered[event_run] = commit
+        acceptances[event_run] = acceptance
     reservation = admitted.get(run)
     if reservation is None:
         if run in refused:
@@ -204,7 +226,10 @@ def authorise(
         if admitted_run == run:
             break
         earlier_candidates.append(event["candidate"])
-    return Permit(reservation["configuration_digest"], next(iter(admitted.values()))["hypotrail_commit"], tuple(earlier_candidates))
+    return Permit(
+        reservation["configuration_digest"], next(iter(admitted.values()))["hypotrail_commit"], tuple(earlier_candidates),
+        entered[run], acceptances[run],
+    )
 
 
 def _regular_git_blob(workload_dir: Path, revision: str, path: str) -> bytes | None:
