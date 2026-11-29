@@ -84,4 +84,6 @@ A systematic error is one that would recur on a rerun. For example:
 
 When one appears, stop: record what was seen, with the run id and the reasons, and decide on a change before any new run. A new run is for a change that fixes a cause, recorded with its reason. It is never the same run again in the hope of a better score. A transient error (one timeout that a retry absorbed) is not systematic.
 
+A known limit, not an error: 6 of the 30 dev Cases (D25 to D30) are follow-ups with a scripted history, and `live-tools` sends their question without it (`docs/design.md`, section 5: "a follow-up Case's `history` is not sent"; whether it should be is an open owner question). Their scores measure a question without its context. A low score there is expected, not a systematic error of the run.
+
 One known risk: this model thinks by default (adaptive thinking), and the kit sends no `thinking` or `effort` parameter. Its thinking tokens count inside the 1,024 output tokens of a turn and the 4,000 of an Episode, so cut turns (`output_cap`, `token_limit`) are the first systematic error to look for.
