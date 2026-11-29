@@ -40,7 +40,7 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
 - `hypotrail.pin`: the chadlis/hypotrail commit the kit is tested against.
 - `contracts/`: the file formats shared with Hypotrail and mlkit (JSON Schemas and examples), the copied ones pinned in `contracts.lock.json`; their changes in `docs/contracts/CHANGELOG.md`.
 - `docs/first-live-run.md`: the bounded first live run of the tool-using agent on the dev set: the command, the cost estimate, the stop rule.
-- `docs/design.md`: the bricks, the contract with Hypotrail, the wall, the decision log, the budget, the stops, and the two modes.
+- `docs/design.md`: the bricks, the contract with Hypotrail (with what the live adapters send, an open owner question), the wall, the decision log, the budget, the stops, and the two modes.
 
 ## How it feeds Hypotrail
 
