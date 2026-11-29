@@ -4,6 +4,7 @@ Two adapters share the loop. `scripted-tools` plays the model turns an authored 
 
 The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of the kit."""
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,8 @@ NAMES = (SCRIPTED_NAME, LIVE_NAME)
 ORIGINS = {SCRIPTED_NAME: "authored_fixture", LIVE_NAME: live.ORIGIN}
 MANIFEST = "data-manifest.json"
 CONFIGURATION = "external"
+# The live tool-using run's Configuration: the Workload's `external` system text and `TOOL_INSTRUCTION`.
+LIVE_CONFIGURATION = "external+sql_tools"
 TOOLS = f"{sql_tool.DESCRIBE_SCHEMA},{sql_tool.QUERY_READONLY}"
 # Appended to the Workload's `external` system text: the Workload's assistant answers in prose without seeing the data; this one may look it up.
 TOOL_INSTRUCTION = (
@@ -33,6 +36,8 @@ TOOL_INSTRUCTION = (
 STOP_REASONS = {"end_turn": "stop", "stop_sequence": "stop", "tool_use": "tool_calls", "max_tokens": "max_tokens", "refusal": "content_filter"}
 UNKNOWN_TOOL = "UNKNOWN_TOOL"
 INVALID_ARGUMENTS = "INVALID_ARGUMENTS"
+# Inspect's `ToolCallError.type` for a call of an unknown tool or with arguments its schema refuses, which Hypotrail's projection copies.
+PARSING = "parsing"
 SCRIPT_KEYS = ("case_id", "repeat", "turns", "settings")
 TURN_KEYS = ("text", "tool_calls", "stop_reason")
 
@@ -43,7 +48,7 @@ class Limits:
 
     model_turns: int = 6
     tool_calls: int = 8
-    # Working time: model attempts and tool runs, without the backoffs between retries.
+    # Wall-clock time of the Episode, retries and backoffs included, as Inspect's `time_limit` that Hypotrail sets; checked before each model turn and each tool call.
     time_seconds: float = 60
     output_token_budget: int = 4_000
     max_output_tokens: int = live.MAX_OUTPUT_TOKENS
@@ -52,7 +57,7 @@ class Limits:
         return {
             "max_model_turns": self.model_turns,
             "max_tool_calls": self.tool_calls,
-            "max_working_seconds": self.time_seconds,
+            "max_seconds": self.time_seconds,
             "output_token_budget": self.output_token_budget,
             "max_output_tokens": self.max_output_tokens,
         }
@@ -109,12 +114,15 @@ class Episode:
         self.steps: list[dict] = []
         self.turns = 0
         self.tool_calls = 0
-        self.working = 0.0
+        self.started = monotonic()
         self.output_tokens = 0
         self.calls: list[live.Call] = []
 
+    def elapsed(self) -> float:
+        return monotonic() - self.started
+
     def summary(self) -> dict:
-        metadata = {"turns": self.turns, "tool_calls": self.tool_calls, "working_seconds": self.working}
+        metadata = {"turns": self.turns, "tool_calls": self.tool_calls, "elapsed_seconds": self.elapsed()}
         if self.calls:
             metadata |= {
                 "attempts": sum(call.attempts for call in self.calls),
@@ -141,19 +149,21 @@ class ToolAgent:
         return None
 
     def _execute(self, episode: Episode, use: dict) -> tuple[dict, dict | None]:
-        """The tool's result and its `tool_error` (None, or the kind of error that made the call not a call of a known tool with valid arguments)."""
+        """The tool's result and its `tool_error`: None, or `{"type": "parsing"}`, the type Inspect gives a call of an unknown tool or with invalid arguments, its detail in `result.error.code`. A database that cannot be read is a result with `SQL_ERROR`."""
         name, arguments = use["name"], use["input"]
         if name == sql_tool.DESCRIBE_SCHEMA:
+            if arguments:
+                return {"error": {"code": INVALID_ARGUMENTS, "message": "describe_schema takes no argument"}}, {"type": PARSING}
             return sql_tool.schema_description(self._database), None
         if name == sql_tool.QUERY_READONLY:
             if set(arguments) != {"sql"} or not isinstance(arguments["sql"], str):
-                return {"error": {"code": INVALID_ARGUMENTS, "message": "query_readonly takes one argument, sql, a string"}}, {"type": INVALID_ARGUMENTS}
+                return {"error": {"code": INVALID_ARGUMENTS, "message": "query_readonly takes one argument, sql, a string"}}, {"type": PARSING}
             tool_call_id = f"agentkit-{episode.case.case_id}-{episode.repeat}-{episode.tool_calls}"
             return sql_tool.run_query(self._database, arguments["sql"], tool_call_id, self._caps), None
-        return {"error": {"code": UNKNOWN_TOOL, "message": f"there is no tool {name!r}"}}, {"type": UNKNOWN_TOOL}
+        return {"error": {"code": UNKNOWN_TOOL, "message": f"there is no tool {name!r}"}}, {"type": PARSING}
 
     def _fields(self, episode: Episode, status: str, **extra) -> dict:
-        fields = {"observation_status": status, **extra, "trace": episode.steps}
+        fields = {"observation_status": status, **extra, "producer": {"tool_use": TOOLS}, "trace": episode.steps}
         usage = self._usage(episode)
         if usage is not None:
             fields["usage"] = usage
@@ -168,7 +178,7 @@ class ToolAgent:
         limits = episode.limits
         if episode.turns >= limits.model_turns:
             raise Stop("turn_limit")
-        if episode.turns and episode.working >= limits.time_seconds:
+        if episode.turns and episode.elapsed() >= limits.time_seconds:
             raise Stop("time_limit")
         left = limits.output_token_budget - episode.output_tokens
         if left < live.MIN_OUTPUT_TOKENS:
@@ -178,7 +188,6 @@ class ToolAgent:
         episode.turns += 1
         if turn.call is not None:
             episode.calls.append(turn.call)
-            episode.working += turn.call.latency_seconds
             episode.output_tokens += completion.output_tokens
         episode.steps.append({"kind": "model_turn", "turn": episode.turns, "stop_reason": STOP_REASONS.get(completion.stop_reason, "unknown"), "native_stop_reason": completion.stop_reason})
         uses = [block for block in completion.content if block.get("type") == "tool_use"]
@@ -190,14 +199,19 @@ class ToolAgent:
                     raise Stop("tool_call_limit")
                 episode.tool_calls += 1
                 episode.steps.append({"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]})
-                started = monotonic()
+                if episode.elapsed() >= limits.time_seconds:
+                    raise Stop("time_limit")
                 result, tool_error = self._execute(episode, use)
-                episode.working += monotonic() - started
                 content = json.dumps(result, default=str)
                 episode.steps.append({"kind": "tool_result", "native_tool_call_id": use["id"], "app_tool_call_id": result.get("tool_call_id"), "result": json.loads(content), "tool_error": tool_error})
                 results.append({"type": "tool_result", "tool_use_id": use["id"], "content": content} | ({"is_error": True} if tool_error is not None else {}))
             episode.messages.append({"role": "user", "content": results})
             return None
+        if uses:
+            # Tool calls the turn did not finish (cut by the output bound, or another stop reason): recorded, not run.
+            for use in uses:
+                episode.steps.append({"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]})
+            raise Stop(live.unusable(completion) or "unexpected_stop_reason")
         episode.steps.append({"kind": "final_answer", "text": completion.text})
         reason = live.unusable(completion)
         if reason is not None:
@@ -220,10 +234,10 @@ class ToolAgent:
                 # A turn's call failed: its line keeps the Episode's trace, and what all its calls spent.
                 failed = (stopped.fields or {}).get("metadata") or {"reason": stopped.reason}
                 prior = episode.summary()
-                metadata = failed | {name: prior[name] for name in ("turns", "tool_calls", "working_seconds")}
+                metadata = failed | {name: prior[name] for name in ("turns", "tool_calls", "elapsed_seconds")}
                 for name in ("attempts", "charged_tokens", "charged_usd"):
                     metadata[name] = prior.get(name, 0) + failed.get(name, 0)
-                fields = {"observation_status": "failed", "trace": episode.steps, "metadata": metadata}
+                fields = {"observation_status": "failed", "producer": {"tool_use": TOOLS}, "trace": episode.steps, "metadata": metadata}
                 if self.is_live:
                     # The failed call's tokens are unknown, so the Episode's are.
                     fields["usage"] = {self.settings["model"]: {"tokens": None, "latency_seconds": None, "cost_usd": None}}
@@ -245,6 +259,8 @@ def _script_turn(turn, where: str) -> dict:
         raise FixtureError(f"{where}: tool_calls is a list of {{name, input}}", "a script turn's tool_calls is malformed")
     if not isinstance(turn.get("text", ""), str) or not isinstance(turn.get("stop_reason", ""), str):
         raise FixtureError(f"{where}: text and stop_reason are strings", "a script turn is malformed")
+    if calls and turn.get("stop_reason", "tool_use") != "tool_use":
+        raise FixtureError(f"{where}: a turn with tool_calls stops for tool_use", "a script turn with tool_calls has another stop_reason")
     return turn
 
 
@@ -269,7 +285,7 @@ class ScriptedToolAgent(ToolAgent):
         if any(item != declared[0] for item in declared):
             raise WorkloadError(f"{script}: the lines do not declare the same settings")
         if declared and declared[0] is not None:
-            if not isinstance(declared[0], dict):
+            if not isinstance(declared[0], dict) or not all(isinstance(value, (str, int, float, bool)) or value is None for value in declared[0].values()):
                 raise WorkloadError(f"{script}: settings is a flat object")
             self.settings = declared[0] | self.settings
 
@@ -306,7 +322,7 @@ class LiveToolAgent(ToolAgent):
 
     def __init__(self, model: str, ceiling: Ceiling, price, client, system: str, database: Path, dataset_id: str, limits: Limits):
         super().__init__(database, dataset_id, limits)
-        self.settings = {"model": model, "configuration": CONFIGURATION} | self.settings
+        self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()} | self.settings
         self._model, self._client, self._system = model, client, system
         self.meter = live.Meter(model, ceiling, price)
 
@@ -323,6 +339,8 @@ class LiveToolAgent(ToolAgent):
         call = self.meter.attempt(lambda most: self._client.send(body | {"max_tokens": most}), input_bound, label, max_tokens)
         if not _valid_tool_uses(call.completion):
             episode.calls.append(call)
+            episode.turns += 1
+            episode.steps.append({"kind": "model_turn", "turn": episode.turns, "stop_reason": STOP_REASONS.get(call.completion.stop_reason, "unknown"), "native_stop_reason": call.completion.stop_reason})
             malformed = live.MalformedReply("a tool_use block has no id, name or input object")
             raise RunStopped(live.MALFORMED_REPLY, str(malformed), {"observation_status": "failed", "metadata": {"reason": live.MALFORMED_REPLY, "error": f"MalformedReply: {malformed}", "attempts": 0, "charged_tokens": 0, "charged_usd": 0.0}})
         return Turn(call.completion, call)

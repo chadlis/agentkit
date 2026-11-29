@@ -54,12 +54,14 @@ def test_a_join_with_allowed_functions_and_like_runs(database):
     pytest.param("SELECT load_extension('x')", id="load-extension"),
     pytest.param("SELECT random()", id="unlisted-function"),
     pytest.param("SELECT name FROM sqlite_master", id="system-table"),
+    pytest.param("SELECT * FROM pragma_table_info('Invoice')", id="pragma-table-function"),
+    pytest.param("SELECT * FROM json_each('[1]')", id="table-valued-function"),
     pytest.param("WITH t AS (SELECT 1) INSERT INTO Customer SELECT 9, 'x', 'y' FROM t", id="cte-insert"),
 ])
 def test_every_action_off_the_allow_list_is_denied_by_sqlite_and_the_file_is_unchanged(database, sql):
     before = sql_tool.sha256(database)
     result = query(database, sql)
-    assert result["error"] is not None and result["error"]["code"] in (sql_tool.DENIED_ACTION, sql_tool.SQL_ERROR), result
+    assert result["error"] is not None and result["error"]["code"] == sql_tool.DENIED_ACTION, result
     assert result["rows"] == []
     assert sql_tool.sha256(database) == before
 
@@ -117,3 +119,27 @@ def test_the_schema_lists_tables_columns_and_foreign_keys_and_no_row(database):
     assert [column["name"] for column in invoice["columns"]] == ["InvoiceId", "CustomerId", "Total"]
     assert invoice["foreign_keys"] == [{"from": "CustomerId", "table": "Customer", "to": "CustomerId"}]
     assert "Ana" not in repr(schema)
+
+
+def test_the_authorizer_alone_refuses_writes_on_a_writable_connection(database):
+    connection = sqlite3.connect(database)
+    connection.set_authorizer(sql_tool.Authorizer(sql_tool.declared_tables(connection)))
+    for sql in ("INSERT INTO Customer VALUES (3, 'Cy', 'Peru')", "DELETE FROM Invoice", "DROP TABLE Invoice", "ATTACH DATABASE ':memory:' AS other"):
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            connection.execute(sql)
+    connection.close()
+
+
+def test_the_attach_limit_alone_refuses_an_attach(database):
+    connection = sql_tool.open_readonly(database)
+    connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    with pytest.raises(sqlite3.OperationalError, match="too many attached databases"):
+        connection.execute("ATTACH DATABASE ':memory:' AS other")
+    connection.close()
+
+
+def test_a_database_that_cannot_be_opened_is_a_result_with_an_error_not_a_crash(tmp_path):
+    missing = tmp_path / "missing.sqlite"
+    assert sql_tool.run_query(missing, "SELECT 1", "x")["error"]["code"] == sql_tool.SQL_ERROR
+    assert sql_tool.schema_description(missing)["error"]["code"] == sql_tool.SQL_ERROR
+    assert not missing.exists()

@@ -63,7 +63,10 @@ def sha256(path: Path) -> str:
 def open_readonly(database: Path) -> sqlite3.Connection:
     """The file, read-only: SQLite refuses every write to it, whatever the SQL."""
     connection = sqlite3.connect(Path(database).resolve().as_uri() + "?mode=ro", uri=True, check_same_thread=False)
-    connection.enable_load_extension(False)
+    try:
+        connection.enable_load_extension(False)
+    except AttributeError:
+        pass  # a Python built without loadable extensions cannot load one either
     return connection
 
 
@@ -136,10 +139,11 @@ def _within_size(columns: list, rows: list, max_bytes: int) -> list:
 def run_query(database: Path, sql: str, tool_call_id: str, caps: QueryCaps = QueryCaps()) -> dict:
     """One statement under the policy and the caps: `columns`, `rows`, `row_count`, `truncated`, `error` and the `tool_call_id` the kit minted for it."""
     result = {"columns": [], "rows": [], "row_count": 0, "truncated": False, "error": None, "tool_call_id": tool_call_id}
-    connection = open_readonly(database)
+    connection = None
     authorizer = None
     watcher = Watcher(caps)
     try:
+        connection = open_readonly(database)
         authorizer = Authorizer(declared_tables(connection))
         connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
         connection.set_authorizer(authorizer)
@@ -154,12 +158,20 @@ def run_query(database: Path, sql: str, tool_call_id: str, caps: QueryCaps = Que
     except (sqlite3.Error, ValueError) as error:
         result["error"] = _error(error, authorizer, watcher)
     finally:
-        connection.close()
+        if connection is not None:
+            connection.close()
     return result
 
 
 def schema_description(database: Path) -> dict:
-    """The tables of the file with their columns, types and foreign keys, read from SQLite itself; no row."""
+    """The tables of the file with their columns, types and foreign keys, read from SQLite itself; no row. A file that cannot be read gives `{"error": ...}` with `SQL_ERROR`."""
+    try:
+        return _schema(database)
+    except sqlite3.Error as error:
+        return {"error": {"code": SQL_ERROR, "type": type(error).__name__, "message": str(error)}}
+
+
+def _schema(database: Path) -> dict:
     connection = open_readonly(database)
     try:
         names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]

@@ -82,7 +82,8 @@ def test_a_scripted_episode_runs_the_real_tool_and_records_every_call_and_result
     assert result["result"]["rows"] == [[10, 1.98], [11, 3.96]] and result["result"]["error"] is None
     assert result["app_tool_call_id"] == result["result"]["tool_call_id"] and result["tool_error"] is None
     assert first["trace"][0] == {"kind": "model_turn", "turn": 1, "stop_reason": "tool_calls", "native_stop_reason": "tool_use"}
-    assert first["metadata"] | {} == first["metadata"] and (first["metadata"]["turns"], first["metadata"]["tool_calls"]) == (2, 1)
+    assert (first["metadata"]["turns"], first["metadata"]["tool_calls"]) == (2, 1)
+    assert first["producer"] == {"tool_use": "describe_schema,query_readonly"}
     assert [line["metadata"] for line in lines[1:]] == [{"reason": "no_answer"}] * 2
     settings = first["settings"]
     assert settings["configuration"] == "scripted-sql" and settings["data_snapshot"] == "small-store-1"
@@ -109,12 +110,14 @@ def test_describe_schema_and_an_unknown_tool_are_answered_and_recorded(workload,
         {"tool_calls": [{"name": "describe_schema", "input": {}}]},
         {"tool_calls": [{"name": "drop_everything", "input": {}}]},
         {"tool_calls": [{"name": "query_readonly", "input": {"query": "SELECT 1"}}]},
+        {"tool_calls": [{"name": "describe_schema", "input": {"table": "Invoice"}}]},
         {"text": "Done."},
     ]}])
     assert scripted_run(workload, script) == 0
     results = [step for step in exported(read_records()[0]["run_id"], tmp_path / "out")[0]["trace"] if step["kind"] == "tool_result"]
     assert [table["name"] for table in results[0]["result"]["tables"]] == ["Customer", "Invoice"]
-    assert results[1]["tool_error"] == {"type": "UNKNOWN_TOOL"} and results[2]["tool_error"] == {"type": "INVALID_ARGUMENTS"}
+    assert [result["tool_error"] for result in results] == [None, {"type": "parsing"}, {"type": "parsing"}, {"type": "parsing"}]
+    assert [result["result"]["error"]["code"] for result in results[1:]] == ["UNKNOWN_TOOL", "INVALID_ARGUMENTS", "INVALID_ARGUMENTS"]
 
 
 @pytest.mark.parametrize(("turns", "reason", "kinds"), [
@@ -138,12 +141,26 @@ def test_an_episode_that_ends_without_a_usable_answer_is_a_failed_line_with_its_
         assert sum(step["kind"] == "tool_result" for step in lines[0]["trace"]) == 8
 
 
-def test_the_working_time_limit_ends_an_episode(workload, tmp_path):
-    script = write_script(tmp_path / "script.jsonl", [C1_SCRIPT])
-    adapter = agent.build_scripted(script, workload, database_of(workload), agent.Limits(time_seconds=0))
+def test_the_wall_clock_limit_ends_an_episode_before_its_next_turn_or_tool_call(workload, tmp_path, monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(agent, "monotonic", lambda: clock["now"])
     case = agent.read_cases(workload, "dev")[0]
+    script = write_script(tmp_path / "script.jsonl", [{"case_id": "C1", "repeat": 0, "turns": [query("SELECT 1"), query("SELECT 2"), {"text": "Done."}]}])
+    adapter = agent.build_scripted(script, workload, database_of(workload), agent.Limits(time_seconds=10))
+
+    original = agent.ToolAgent._execute
+
+    def slow(self, episode, use):
+        clock["now"] += 6  # each tool run takes 6 seconds
+        return original(self, episode, use)
+
+    monkeypatch.setattr(agent.ToolAgent, "_execute", slow)
     fields = adapter.answer(case, 0).fields
-    assert (fields["observation_status"], fields["metadata"]["reason"]) == ("failed", "time_limit")
+    # 6 s after the first call, 12 s after the second: the third turn is refused.
+    assert (fields["observation_status"], fields["metadata"]["reason"], fields["metadata"]["tool_calls"]) == ("failed", "time_limit", 2)
+    clock["now"] = 0.0
+    adapter = agent.build_scripted(script, workload, database_of(workload), agent.Limits(time_seconds=20))
+    assert adapter.answer(case, 0).fields["observation_status"] == "produced"
 
 
 def test_a_database_whose_digest_is_not_the_workloads_is_refused_before_anything_is_recorded(workload, tmp_path):
@@ -159,7 +176,13 @@ def test_a_database_whose_digest_is_not_the_workloads_is_refused_before_anything
 
 
 def test_a_malformed_script_is_refused_before_anything_is_recorded(workload, tmp_path):
-    for lines in ([{"case_id": "C1", "repeat": 0}], [{"case_id": "C1", "repeat": 0, "turns": [{"tool_calls": "x"}]}], [C1_SCRIPT, C1_SCRIPT]):
+    for lines in (
+        [{"case_id": "C1", "repeat": 0}],
+        [{"case_id": "C1", "repeat": 0, "turns": [{"tool_calls": "x"}]}],
+        [C1_SCRIPT, C1_SCRIPT],
+        [C1_SCRIPT | {"settings": {"nested": {"a": 1}}}],
+        [{"case_id": "C1", "repeat": 0, "turns": [query("SELECT 1") | {"stop_reason": "end_turn"}]}],
+    ):
         script = write_script(tmp_path / "script.jsonl", lines)
         assert scripted_run(workload, script) == 2
     assert read_records() == []
@@ -249,7 +272,8 @@ def test_a_live_episode_sends_the_tools_and_the_results_back_and_sums_its_usage(
     assert first_line["usage"][MODEL]["tokens"] == 100 + 20 + 150 + 30
     assert first_line["usage"][MODEL]["cost_usd"] == pytest.approx(((100 + 150) * 1.0 + (20 + 30) * 5.0) / 1e6)
     assert first_line["metadata"]["charged_tokens"] == 300 and first_line["metadata"]["attempts"] == 2
-    assert first_line["settings"]["model"] == MODEL
+    assert (first_line["settings"]["model"], first_line["settings"]["configuration"]) == (MODEL, "external+sql_tools")
+    assert len(first_line["settings"]["system_text_sha256"]) == 64
     assert Counter(line["observation_status"] for line in lines) == {"produced": 3}
 
 
@@ -279,12 +303,13 @@ def test_a_provider_error_in_the_middle_of_an_episode_keeps_the_trace_and_stops_
 
 def test_the_output_token_budget_of_an_episode_bounds_each_turn(workload, fake, tmp_path):
     write_budget(live=ROOMY, prices={MODEL: PRICE})
-    fake.replies = [tool_use_reply("SELECT 1", output_tokens=3990)]
+    fake.replies = [tool_use_reply("SELECT 1", output_tokens=1000)] * 3 + [tool_use_reply("SELECT 1", output_tokens=995)]
     assert live_run(workload, "--live") == 3  # one failed line of three fires failed-share@1
-    assert fake.bodies[0]["max_tokens"] == 1024
+    # 4,000 output tokens per Episode: three turns of 1,000 leave 1,000 for the fourth; 995 leave 5, fewer than a turn needs.
+    assert [body["max_tokens"] for body in fake.bodies[:4]] == [1024, 1024, 1024, 1000]
     lines = exported(read_records()[0]["run_id"], tmp_path / "out")
-    # 10 output tokens of the 4,000 are left: fewer than a turn needs.
     assert lines[0]["metadata"]["reason"] == "token_limit"
+    assert len(fake.bodies) == 4 + 2
 
 
 def test_a_refused_or_unexpected_final_turn_is_a_failed_line(workload, fake, tmp_path):
@@ -293,3 +318,24 @@ def test_a_refused_or_unexpected_final_turn_is_a_failed_line(workload, fake, tmp
     assert live_run(workload, "--live") == 3
     lines = exported(read_records()[0]["run_id"], tmp_path / "out")
     assert [line["metadata"].get("reason") for line in lines] == ["refusal", "unexpected_stop_reason", None]
+
+
+def test_a_tool_call_cut_by_the_output_bound_is_recorded_not_run(workload, fake, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    cut = tool_use_reply("SELECT 1")
+    fake.replies = [live.Completion(cut.text, 100, 1024, "max_tokens", 0, cut.content)]
+    live_run(workload, "--live")
+    line = exported(read_records()[0]["run_id"], tmp_path / "out")[0]
+    assert line["metadata"]["reason"] == "output_cap"
+    assert [step["kind"] for step in line["trace"]] == ["model_turn", "tool_call"]
+
+
+def test_a_malformed_tool_use_block_stops_the_run_with_its_turn_in_the_trace(workload, fake, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    fake.replies = [live.Completion("", 100, 20, "tool_use", 0, ({"type": "tool_use", "id": "toolu_1", "name": "query_readonly", "input": "SELECT 1"},))]
+    assert live_run(workload, "--live") == 1
+    [record] = read_records()
+    assert record["reason"] == "malformed_reply"
+    line = exported(record["run_id"], tmp_path / "out")[0]
+    assert [step["kind"] for step in line["trace"]] == ["model_turn"]
+    assert (line["metadata"]["turns"], line["metadata"]["attempts"], line["metadata"]["charged_tokens"]) == (1, 1, 120)
