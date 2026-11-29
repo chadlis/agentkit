@@ -67,6 +67,50 @@ What the Study records of the kit is what the file declares (`declared`) or cann
 - A pair the adapter answers `failed` keeps its line, with the reason in `metadata.reason`. A `failed` answer without `metadata.reason` is refused: a fixture line is refused when the fixture is read (exit 2, nothing recorded), and any other adapter's answer closes its run `failed` without a reason, which is not exported (exit 2). A pair the run did not reach (a ceiling, a stop) is a `missing` line whose `metadata.reason` is the reason the run stopped. A pair the scripted fixture holds no answer for (any `repeat` but 0 of the twin's fixtures) is a `missing` line with `metadata.reason` `no_answer`, as Hypotrail counts an Episode its log does not hold. The scripted adapter never replays repeat 0's answer for another repeat: that would fake repeats and show a false zero variance. Repeated material will come from a separate authored fixture with three repeats, marked as authored (planned in Hypotrail's real-assistant thread) (drive, 2026-11-26). No pair of the population is dropped: `answers.jsonl` and `population.json` list the same pairs.
 - In `usage`, a measure (`tokens`, `latency_seconds`, `cost_usd`) an entry does not give is exported `null`, never 0.
 
+### 2.5 What the live adapters send: an open owner question
+
+**Today.**
+- `live` sends one user message, the Case's `question`, with no system text. Its settings hold only `model`.
+- `live-tools` sends the Workload's `configurations.external.system_text` and a paragraph on its tools (Configuration `external+sql_tools`, with the text's SHA-256), then the `question`.
+- Neither sends a follow-up Case's `history`, and `cases.py` does not read it.
+- The scripted adapters replay what their files hold. Hypotrail's two `chinook_prose` fixtures declare `history_source` `scripted`. The kit's tool-agent script declares `none`.
+
+**What Hypotrail's contracts say, at `hypotrail.pin`.**
+- **The system text.** A Workload must declare its `configurations` (`src/hypotrail/agentic/workload.schema.json`). "The system text … belongs to the Configuration and is declared by the Workload" (`src/hypotrail/agentic/prompt.py`).
+- **The history.**
+  - A Case may hold a `history` of `user` and `assistant` turns, each with an optional `from_case` (`src/hypotrail/agentic/cases.py`).
+  - `init` refuses a history that shows the Case its own Reference, or that is not an earlier Case's `reference_text` (`study.check_histories`).
+  - D-154, item 1, on chadlis/hypotrail#75: "A later turn may receive a scripted history built from earlier turns' Reference texts, as frozen Case input that the Protocol declares. Its own Reference is never shown."
+  - In `chinook_prose`, 6 of the 30 dev Cases (D25 to D30) are follow-ups. Each has a user turn and an assistant turn taken from the reference text of D01 to D06. One of its declared limitations reads "A follow-up Case receives a scripted history built from an earlier Case's reference text: it measures a turn after an ideal history, not a conversation."
+- **An Import.** How an imported Attempt's outputs were produced "stays `declared` or `unknown`" (GLOSSARY, Protocol). `import agent` records `settings` and `producer` as declared, and checks nothing of what the producer sent. Hypotrail defines no setting for the history: `history_source` appears only in its fixtures.
+
+So the contract defines what a Case is: its history is frozen Case input that a later turn "may receive". It does not say what an external producer must send. Nothing is implemented here.
+
+There is also a rule of this kit to settle first. Its `AGENTS.md` still reads "Reference answers are never shown to an evaluated agent". Hypotrail's reads, since D-154, "the Reference of the Case being answered is never shown to the evaluated agent". Sending a history shows the agent the reference texts of earlier Cases. Under the kit's rule as written, that is not allowed. Only the owner changes that rule.
+
+**Options.**
+1. **Leave it as is, and declare it.**
+   - The live lines declare `history_source` `none` and `live` declares no Configuration.
+   - The follow-up Cases are then measured without their context: 6 of the 30 dev Cases, so a low score on D25 to D30 reads as missing context, not as the agent's error.
+2. **Send the system text in `live` too.**
+   - It sends the Workload's `external` text and declares the Configuration `external`, as `live-tools` does with its own.
+   - Then both adapters answer under a Configuration the Workload declares.
+3. **Send the scripted history.**
+   - For a follow-up Case, the history's turns are sent in order before the `question`, and the lines declare `history_source` `scripted`.
+   - This is what the Workload's limitation describes and what Hypotrail's fixtures declare.
+   - It needs the `AGENTS.md` rule reworded as Hypotrail's was.
+   - The evaluator's held-out reading is scripted and would be unchanged.
+4. **Send the agent's own history.**
+   - Answer D01 first, then send its answer with D25.
+   - This measures a conversation, but it couples Cases, depends on their order, and is not what the Workload declares.
+
+**Recommendation.** Options 2 and 3, each line declaring `configuration` and `history_source`, once the owner has reworded the kit's rule as D-154 reworded Hypotrail's. Until then the adapters stay as they are. The first live run is read with option 1's caveat: its D25 to D30 answers had no context.
+
+**Questions for the owner.**
+- (a) Does the kit's rule take D-154's wording, so that a follow-up Case may be sent earlier Cases' reference texts?
+- (b) Should `live` send the Workload's system text?
+- (c) Should the scripted history be sent to the live adapters, and should `history_source` become a declared setting of every live line?
+
 ## 3. The wall
 
 | Who | dev Cases | dev References | held-out Cases | held-out References | Per-Case results, held-out | Aggregate report, held-out |

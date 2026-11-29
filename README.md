@@ -39,7 +39,7 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
 - `decisions/log.jsonl`: the kit's decision log (`kit-decision/1`), appended by `agentkit decide`. `ledger/` and `stops/` are not committed.
 - `hypotrail.pin`: the chadlis/hypotrail commit the kit is tested against.
 - `contracts/`: the file formats shared with Hypotrail and mlkit (JSON Schemas and examples), the copied ones pinned in `contracts.lock.json`; their changes in `docs/contracts/CHANGELOG.md`.
-- `docs/design.md`: the bricks, the contract with Hypotrail, the wall, the decision log, the budget, the stops, and the two modes.
+- `docs/design.md`: the bricks, the contract with Hypotrail (with what the live adapters send, an open owner question), the wall, the decision log, the budget, the stops, and the two modes.
 
 ## How it feeds Hypotrail
 
