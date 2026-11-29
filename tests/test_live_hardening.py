@@ -167,7 +167,7 @@ def test_an_http_status_is_not_charged_tokens(five_cases, replies):
 
 
 @pytest.mark.parametrize(("completion", "reason"), [
-    pytest.param(ok("cut in the midd", stop_reason="max_tokens"), "truncated", id="truncated"),
+    pytest.param(ok("cut in the midd", stop_reason="max_tokens"), "output_cap", id="truncated"),
     pytest.param(ok("", stop_reason="end_turn"), "empty_answer", id="empty"),
     pytest.param(ok("   \n", stop_reason="end_turn"), "empty_answer", id="blank"),
     pytest.param(ok("", stop_reason="refusal"), "refusal", id="refusal"),

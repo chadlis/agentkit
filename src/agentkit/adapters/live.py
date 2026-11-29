@@ -262,7 +262,7 @@ class LiveAdapter:
         usage = {self._model: {"tokens": tokens, "latency_seconds": latency, "cost_usd": cost}}
         reason = None
         if completion.stop_reason == "max_tokens":
-            reason = "truncated"
+            reason = "output_cap"
         elif completion.stop_reason == "refusal":
             reason = "refusal"
         elif completion.stop_reason not in ANSWERED:
