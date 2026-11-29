@@ -11,6 +11,13 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 # Resolved once, when pytest loads this file, against the directory pytest starts in: every test then runs in its own `tmp_path`.
 CHECKOUT = Path(os.environ.get("HYPOTRAIL_CHECKOUT", ROOT / "hypotrail")).resolve()
+# A synthetic acceptance rule with a fixed threshold: the committed `acceptance.json` leaves the threshold to the owner, so no reservation is admitted under it.
+ACCEPTANCE = {
+    "reason": "A synthetic threshold for the tests",
+    "rule": "held-out-share-at-least@1",
+    "aggregate": "criterion.text_facts_success.confirmed_share_of_expected",
+    "at_least": 0.5,
+}
 
 
 def git(directory: Path, *args: str) -> str:
@@ -27,7 +34,8 @@ def reservation_history(directory: Path):
     record = directory / "reservations.jsonl"
     record.touch()
     shutil.copyfile(ROOT / "budget.json", directory / "budget.json")
-    git(directory, "add", record.name, "budget.json")
+    (directory / "acceptance.json").write_text(json.dumps(ACCEPTANCE), encoding="utf-8")
+    git(directory, "add", record.name, "budget.json", "acceptance.json")
     git(directory, "commit", "--quiet", "-m", "Start reservation history")
 
     def append(event: dict) -> str:

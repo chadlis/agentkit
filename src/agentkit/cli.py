@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
     conduct.add_argument("--configurations", required=True, metavar="A,B", help="the scripted fixtures to try, in order; the first is the Control")
     conduct.add_argument("--adapter", choices=["scripted", "live"], default="scripted", help="scripted only: the conductor makes no live call, and live is refused with exit 2")
     conduct.set_defaults(handler=_conduct)
-    evaluate = commands.add_parser("evaluate", help="the evaluator job's held-out reading of one frozen Configuration; it publishes an aggregate report only, and is refused with exit 9 outside a job of evaluator.yml")
+    evaluate = commands.add_parser("evaluate", help="the evaluator job's held-out reading of one frozen Configuration; it records its verdict as a proxy Decision in its Hypotrail Study, publishes an aggregate report and its review receipt only, and is refused with exit 9 outside a job of evaluator.yml")
     evaluate.add_argument("--workload-dir", required=True, type=Path, metavar="DIR", help="the Workload directory of a Hypotrail checkout (for example hypotrail/examples/chinook_prose)")
     evaluate.add_argument("--candidate", required=True, metavar="NAME", help="the frozen Configuration to read: the scripted fixture fixtures/answers-NAME.jsonl of the Workload")
     evaluate.add_argument("--out", required=True, type=Path, metavar="OUT", help="an empty or new directory for the published files, aggregate.json and aggregate.md")

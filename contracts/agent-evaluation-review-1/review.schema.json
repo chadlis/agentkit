@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chadlis/agentkit/contracts/agent-evaluation-review-1/review.schema.json",
+  "title": "agent-evaluation-review/1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "proxy_decision_id",
+    "author",
+    "assessment_id",
+    "candidate",
+    "rule",
+    "aggregate",
+    "value",
+    "at_least",
+    "option",
+    "source"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "agent-evaluation-review/1"
+    },
+    "proxy_decision_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "author": {
+      "const": "proxy"
+    },
+    "assessment_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "candidate": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rule": {
+      "const": "held-out-share-at-least@1"
+    },
+    "aggregate": {
+      "type": "string",
+      "pattern": "^criterion\\.[a-z0-9_]+\\.[a-z0-9_]+$"
+    },
+    "value": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "at_least": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "option": {
+      "enum": [
+        "accepted",
+        "not_accepted"
+      ]
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^kit:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}:reservations\\.jsonl#https://\\S+;configuration_digest=[0-9a-f]{64};acceptance=held-out-share-at-least@1:[0-9a-f]{64}$"
+    }
+  }
+}

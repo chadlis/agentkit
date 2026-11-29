@@ -1,7 +1,8 @@
 name: evaluator
 
 # The held-out reading (docs/design.md, sections 1 and 3): started by a person, by hand, in the protected environment `held-out`.
-# Only the aggregate report and the reading metadata leave the job.
+# Only the aggregate report, its review receipt and the reading metadata leave the job.
+# The job records its verdict as a proxy Decision under acceptance.json; it never writes a person's words (chadlis/agentkit#26).
 on:
   workflow_dispatch:
     inputs:
@@ -60,6 +61,7 @@ jobs:
           path: |
             published/aggregate.json
             published/aggregate.md
+            published/review.json
           if-no-files-found: error
       - if: ${{ always() && hashFiles('published/reading.jsonl') != '' }}
         run: |

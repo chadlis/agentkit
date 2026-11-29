@@ -1,0 +1,6 @@
+{
+  "reason": "The rule of the evaluator job's proxy Decision (chadlis/agentkit#26; owner decision of round 6, D-265 on chadlis/hypotrail#75). The threshold is the owner's to fix by a pull request before the first reservation: while it is null, no reservation is admitted and no place is spent. Once a reservation is admitted, a reservation under a different rule is refused.",
+  "rule": "held-out-share-at-least@1",
+  "aggregate": "criterion.text_facts_success.confirmed_share_of_expected",
+  "at_least": null
+}

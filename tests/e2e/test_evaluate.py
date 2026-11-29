@@ -1,4 +1,4 @@
-"""The end-to-end tests of the evaluator job, chadlis/agentkit#9: `agentkit evaluate` reads one frozen Configuration on the twin's held-out set, has Hypotrail at the pinned commit import, assess and report it inside the job, and publishes an aggregate report only.
+"""The end-to-end tests of the evaluator job, chadlis/agentkit#9: `agentkit evaluate` reads one frozen Configuration on the twin's held-out set, has Hypotrail at the pinned commit import, assess, decide by proxy and report it inside the job, and publishes an aggregate report and its review receipt only.
 
 The variables GitHub Actions sets in a job of `evaluator.yml` are imitated, as a local process can: the entry point is a guard, not a wall. Offline; no model call.
 
@@ -23,11 +23,16 @@ from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import WorkloadError
 from agentkit.cli import main
 from agentkit.ledger import read_records
-from conftest import git, reservation_history
+from conftest import ACCEPTANCE, git, reservation_history
 from test_conduct import files_holding
 from test_dev_end_to_end import ROOT, agentkit_command, hypotrail_command, kit_clone
 
 SCHEMA = ROOT / "contracts" / "kit-aggregate-1" / "aggregate.schema.json"
+REVIEW_SCHEMA = ROOT / "contracts" / "agent-evaluation-review-1" / "review.schema.json"
+
+
+def review_errors(review: dict) -> list[str]:
+    return [error.message for error in jsonschema.Draft202012Validator(json.loads(REVIEW_SCHEMA.read_text(encoding="utf-8"))).iter_errors(review)]
 JOB_SHA = "a8" * 20
 HELD_OUT_FIXTURE = "a8-held-out"
 # What GitHub Actions sets in a job of the evaluator workflow, imitated.
@@ -105,18 +110,23 @@ def held_out_texts(workload_dir: Path) -> list[str]:
     return [case["case_id"] for case in cases] + [case["question"] for case in cases] + [reference["reference_text"] for reference in references.values()] + entities
 
 
-def held_out_workload(workload_dir: Path, tmp_path: Path) -> tuple[Path, list[str]]:
+def held_out_workload(workload_dir: Path, tmp_path: Path, faithful: bool = False) -> tuple[Path, list[str]]:
     """A copy of the Workload, committed in a git repository of its own, with a test-only fixture, `fixtures/answers-a8-held-out.jsonl`.
 
-    The fixture holds a produced answer for every held-out Case, naming the entity ids its Reference expects, so that answers flow through the job. Returns the copy and the answers."""
+    The fixture holds a produced answer for every held-out Case, naming the entity ids its Reference expects, so that answers flow through the job. A `faithful` fixture answers with each Reference's own text and outcome, so that the Assessment confirms them. Returns the copy and the answers."""
     copy = tmp_path / "a8-examples" / workload_dir.name
     shutil.copytree(workload_dir, copy)
     cases, references = held_out_cases(workload_dir)
     answers, lines = [], []
     for number, case in enumerate(cases, start=1):
         named = entity_ids(references[case["case_id"]])
-        answers.append(f"Held-out answer a8-{number:02d}, written by the test" + (f", naming {' and '.join(named)}." if named else "."))
-        lines.append({"case_id": case["case_id"], "repeat": 0, "observation_status": "produced", "raw_answer": answers[-1], "outcome": "answered", "settings": {"configuration": HELD_OUT_FIXTURE}})
+        reference = references[case["case_id"]]
+        if faithful:
+            answers.append(reference["reference_text"])
+        else:
+            answers.append(f"Held-out answer a8-{number:02d}, written by the test" + (f", naming {' and '.join(named)}." if named else "."))
+        outcome = reference["expected_outcome"] if faithful else "answered"
+        lines.append({"case_id": case["case_id"], "repeat": 0, "observation_status": "produced", "raw_answer": answers[-1], "outcome": outcome, "settings": {"configuration": HELD_OUT_FIXTURE}})
     (copy / "fixtures" / f"answers-{HELD_OUT_FIXTURE}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     for command in (["init", "--quiet"], ["add", "--all"], ["commit", "--quiet", "-m", "a8: the Workload copy and its held-out fixture"]):
         subprocess.run(["git", "-c", "user.name=agentkit-e2e", "-c", "user.email=e2e@example.invalid", *command], cwd=copy.parent, check=True, capture_output=True)
@@ -151,7 +161,7 @@ def test_a_reading_in_an_imitated_evaluator_job_publishes_an_aggregate_report_th
     out = tmp_path / "a8-published"
     done = evaluate(workload_dir, out)
     assert done.returncode == 0, done.stdout + done.stderr
-    assert [path.name for path in published(out)] == ["aggregate.json", "aggregate.md", "reading.jsonl"]
+    assert [path.name for path in published(out)] == ["aggregate.json", "aggregate.md", "reading.jsonl", "review.json"]
     aggregate = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
     errors = [error.message for error in jsonschema.Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).iter_errors(aggregate)]
     assert errors == []
@@ -167,9 +177,55 @@ def test_a_reading_in_an_imitated_evaluator_job_publishes_an_aggregate_report_th
     assert {name: values[f"criterion.{name}.unscored"] for name in ("facts_present", "identifiers_complete", "no_unexpected_identifier", "outcome_matches")} == dict.fromkeys(
         ("facts_present", "identifiers_complete", "no_unexpected_identifier", "outcome_matches"), (6, None)
     )
-    # The kit's ledger counts the reading and lists none of its pairs; the job writes no decision.
+    # The kit's ledger counts the reading and lists none of its pairs; the job writes no kit decision.
     assert [(record["set"], record["status"], record["pairs"]) for record in read_records()] == [("public_check", "completed", [])]
     assert decisions.lines() == []
+    # Its verdict is a proxy Decision in the job's Study, under the committed acceptance rule, with a non-empty source.
+    review = json.loads((out / "review.json").read_text(encoding="utf-8"))
+    assert review_errors(review) == []
+    assert (review["author"], review["rule"], review["aggregate"], review["value"], review["at_least"]) == (
+        "proxy", ACCEPTANCE["rule"], ACCEPTANCE["aggregate"], 0.0, ACCEPTANCE["at_least"],
+    )
+    assert review["option"] == "not_accepted"
+    assert review["assessment_id"] == hypotrail["assessment_ids"][0]
+    assert review["source"].startswith("kit:chadlis/agentkit@") and "reservations.jsonl#https://github.com/chadlis/agentkit/actions/runs/123;" in review["source"]
+    assert review["proxy_decision_id"]
+    page = (out / "aggregate.md").read_text(encoding="utf-8")
+    assert f"Proxy Decision `{review['proxy_decision_id']}` recorded `not_accepted` under `{ACCEPTANCE['rule']}`" in page
+    assert "HUMAN" not in page
+
+
+def test_a_reading_whose_answers_meet_the_threshold_records_an_accepted_proxy_decision(workload_dir, tmp_path):
+    hypotrail_command()
+    copy, _ = held_out_workload(workload_dir, tmp_path, faithful=True)
+    out = tmp_path / "a8-published"
+    done = evaluate(copy, out, candidate=HELD_OUT_FIXTURE)
+    assert done.returncode == 0, done.stdout + done.stderr
+    review = json.loads((out / "review.json").read_text(encoding="utf-8"))
+    values = {item["name"]: item["value"] for item in json.loads((out / "aggregate.json").read_text(encoding="utf-8"))["aggregates"]}
+    assert review["value"] == values[ACCEPTANCE["aggregate"]] >= ACCEPTANCE["at_least"]
+    assert (review["author"], review["option"]) == ("proxy", "accepted")
+    assert review_errors(review) == []
+
+
+def test_the_job_refuses_a_decision_hypotrail_did_not_record_as_proxy_under_its_source(workload_dir, tmp_path):
+    # A fake Hypotrail that reports a decide as a human's: the job publishes no verdict it cannot check.
+    script = """import json, os, subprocess, sys
+args = sys.argv[1:]
+if args[0] == "decide":
+    print(json.dumps({"decision": {"decision_id": "a8-decision", "author": "human", "option": args[args.index("--option") + 1],
+                                   "source": args[args.index("--source") + 1], "cited_ids": [args[args.index("--artifact") + 1]]}}))
+    sys.exit(0)
+# Every other command goes to the real Hypotrail.
+environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+done = subprocess.run([sys.executable, "-m", "hypotrail", *args], env=environment, capture_output=True, text=True)
+sys.stdout.write(done.stdout)
+sys.exit(done.returncode)
+"""
+    done = evaluate(workload_dir, tmp_path / "a8-published", env=fake_hypotrail(tmp_path, script))
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert [(record["status"], record.get("reason")) for record in read_records()] == [("failed", "hypotrail")]
+    assert [path.name for path in published(tmp_path / "a8-published")] == ["reading.jsonl"]
 
 
 def test_no_published_file_holds_a_held_out_question_case_id_reference_text_entity_id_or_answer(workload_dir, tmp_path):
@@ -182,7 +238,7 @@ def test_no_published_file_holds_a_held_out_question_case_id_reference_text_enti
     done = evaluate(copy, out, candidate=HELD_OUT_FIXTURE)
     assert done.returncode == 0, done.stdout + done.stderr
     files = published(out)
-    assert len(files) == 3
+    assert len(files) == 4
     # The answers went through the job: every held-out pair is produced.
     assert json.loads((out / "aggregate.json").read_text(encoding="utf-8"))["counts"] == {"units": 6, "produced": 6, "failed": 0, "missing": 0}
     holding = files_holding(needles, files)
@@ -294,7 +350,10 @@ def test_a_reading_sent_sigterm_removes_its_temporary_directory_and_closes_the_r
 
 def hypotrail_failing_at(tmp_path: Path, failing: str, stderr: str, assessment: dict | None = None) -> dict:
     """The environment under which a fake `python -m hypotrail` answers each command of the job as Hypotrail would, until `failing`, where it writes `stderr` and exits 2."""
-    printed = {"init": {"references_id": "a8-references"}, "import": {"observation_set_id": "a8-observations"}, "assess": {"assessment": assessment or {}}, "report": {}}
+    printed = {
+        "init": {"references_id": "a8-references"}, "import": {"observation_set_id": "a8-observations"}, "assess": {"assessment": assessment or {}},
+        "status": {"write_sequence": 1}, "decide": {"decision": {}}, "report": {},
+    }
     return fake_hypotrail(tmp_path, f"""import json, sys
 if sys.argv[1] == {failing!r}:
     sys.stderr.write({stderr!r})
@@ -303,7 +362,7 @@ print(json.dumps({printed!r}[sys.argv[1]]))
 """)
 
 
-@pytest.mark.parametrize("failing", ["init", "import", "assess", "report"])
+@pytest.mark.parametrize("failing", ["init", "import", "assess", "status", "decide", "report"])
 def test_a_hypotrail_failure_whose_stderr_names_a_held_out_case_shows_it_in_no_output_of_the_job_and_no_file(workload_dir, tmp_path, monkeypatch, failing):
     case_id = held_out_cases(workload_dir)[0][0]["case_id"]
     # Hypotrail names a Case in what it prints on stderr, as `import agent` does for a Case it does not know.

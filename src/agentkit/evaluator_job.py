@@ -1,8 +1,8 @@
 """The evaluator job's held-out reading (`docs/design.md`, sections 1 and 3): the one caller of `agentkit.evaluator.entry_point()`.
 
-It reads one frozen Configuration, a scripted fixture, on the held-out Partition. The harness's pairs and answers, the export and Hypotrail's Study live in a temporary directory outside the working directory, which the reading deletes when it ends, on an error or SIGTERM too; SIGKILL leaves it. Hypotrail runs as a subprocess: `init`, `import agent`, `assess --scorer text_facts_v1` and `report`. The aggregate report and a separate metadata line leave the reading.
+It reads one frozen Configuration, a scripted fixture, on the held-out Partition. The harness's pairs and answers, the export and Hypotrail's Study live in a temporary directory outside the working directory, which the reading deletes when it ends, on an error or SIGTERM too; SIGKILL leaves it. Hypotrail runs as a subprocess: `init`, `import agent`, `assess --scorer text_facts_v1`, `decide --author proxy` and `report`. The aggregate report, its review receipt and a separate metadata line leave the reading.
 
-The committed reservation counts the reading before the Workload is retrieved. The local ledger reports the reading without its pairs. Once started, the reading is closed `failed` by any error, SIGINT or SIGTERM. The reading writes no decision.
+The committed reservation counts the reading before the Workload is retrieved. The local ledger reports the reading without its pairs. Once started, the reading is closed `failed` by any error, SIGINT or SIGTERM. The reading writes no kit decision. Its verdict is one proxy Decision in the job's Study, under the acceptance rule committed with its reservation (chadlis/agentkit#26): the job never writes a person's words, and the owner confirms or not, in their own words, after reading the aggregate report.
 
 What it prints never names a held-out Case: an error of Hypotrail is reported by its command and exit code only, a fixture error without its pair, and any other error after the count by its type only."""
 
@@ -17,14 +17,15 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit import budget, evaluator, harness, ledger, readings, reservations
+from agentkit import budget, evaluator, harness, ledger, readings, reservations, rules
 from agentkit.adapters.scripted import NAME as SCRIPTED, FixtureError, ScriptedAdapter
 from agentkit.cases import WorkloadError
 from agentkit.conductor import CONFIGURATION, HypotrailFailed, call_hypotrail
 from agentkit.export import export
 
 SCHEMA_VERSION = "kit-aggregate/1"
-PUBLISHED = ("aggregate.json", "aggregate.md")
+PUBLISHED = ("aggregate.json", "aggregate.md", "review.json")
+REVIEW_VERSION = "agent-evaluation-review/1"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 # The names of `aggregates` are fixed identifiers (`contracts/kit-aggregate-1/`).
 AGGREGATE_NAME = re.compile(r"[a-z0-9_.]+")
@@ -84,8 +85,8 @@ def aggregates(assessment: dict, criteria: dict) -> list[dict]:
     return rows
 
 
-def page(aggregate: dict) -> str:
-    """The short page of the report, made from `aggregate.json` alone."""
+def page(aggregate: dict, review: dict) -> str:
+    """The short page of the report, made from `aggregate.json` and `review.json` alone."""
     reading, counts, kit, hypotrail = aggregate["reading"], aggregate["counts"], aggregate["kit"], aggregate["hypotrail"]
     lines = [
         f"# Held-out reading {reading['number']} of {reading['allowed']}: {kit['candidate']}",
@@ -95,7 +96,9 @@ def page(aggregate: dict) -> str:
         f"- Job run: {reading['job_run']}, started by {reading['actor']}.",
         f"- Hypotrail ids: Observation sets {', '.join(f'`{item}`' for item in hypotrail['observation_set_ids'])}; Assessments {', '.join(f'`{item}`' for item in hypotrail['assessment_ids'])}; "
         + (f"Comparison `{hypotrail['comparison_id']}`." if hypotrail["comparison_id"] else "no Comparison."),
-        "- Decision: none recorded by this job." if aggregate["decision"] is None else f"- Decision: `{aggregate['decision']['decision_id']}`, {aggregate['decision']['channel']}, level {aggregate['decision']['level']}.",
+        f"- Proxy Decision `{review['proxy_decision_id']}` recorded `{review['option']}` under `{review['rule']}`: "
+        f"`{review['aggregate']}` is {json.dumps(review['value'])}, the threshold {json.dumps(review['at_least'])}. It awaits the owner's own confirmation.",
+        f"- Source: `{review['source']}`.",
         "",
         "| Aggregate | Value | n |",
         "|---|---|---|",
@@ -170,7 +173,7 @@ def read(workload_dir: Path, candidate: str, out: Path, reservations_checkout: P
         work = None
         try:
             work = Path(tempfile.mkdtemp(prefix="agentkit-evaluator-"))
-            counts, hypotrail = _inside(workload_dir, adapter, work, reading_id)
+            counts, hypotrail, review = _inside(workload_dir, adapter, work, reading_id, permit, candidate, where)
             aggregate = {
                 "schema_version": SCHEMA_VERSION,
                 "kit": {"repository": where.repository, "commit": where.commit, "candidate": candidate},
@@ -182,7 +185,8 @@ def read(workload_dir: Path, candidate: str, out: Path, reservations_checkout: P
                 "decision": None,
             }
             (out / "aggregate.json").write_text(json.dumps(aggregate, indent=2) + "\n", encoding="utf-8")
-            (out / "aggregate.md").write_text(page(aggregate), encoding="utf-8")
+            (out / "review.json").write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
+            (out / "aggregate.md").write_text(page(aggregate, review), encoding="utf-8")
             readings.write(out, candidate, configuration, where.commit, where.run, "completed")
         except BaseException as error:
             failure = HYPOTRAIL if isinstance(error, HypotrailFailed) else INTERRUPTED if isinstance(error, (KeyboardInterrupt, SystemExit)) else ERROR
@@ -201,8 +205,8 @@ def read(workload_dir: Path, candidate: str, out: Path, reservations_checkout: P
         return aggregate
 
 
-def _inside(workload_dir: Path, adapter: ScriptedAdapter, work: Path, reading_id: str) -> tuple[Counter, dict]:
-    """The per-Case part of the reading, all of it in `work`: the harness run, its export, and Hypotrail's Study. Returns the export's counts, and the Hypotrail ids with the aggregates."""
+def _inside(workload_dir: Path, adapter: ScriptedAdapter, work: Path, reading_id: str, permit: reservations.Permit, candidate: str, where: Job) -> tuple[Counter, dict, dict]:
+    """The per-Case part of the reading, all of it in `work`: the harness run, its export, and Hypotrail's Study, with the job's proxy Decision. Returns the export's counts, the Hypotrail ids with the aggregates, and the review receipt."""
     job_ledger = work / "ledger"
     run_id = harness.run(workload_dir, evaluator.HELD_OUT, adapter, ledger_dir=job_ledger)
     counts = export(run_id, work / "export", ledger_dir=job_ledger)
@@ -216,11 +220,39 @@ def _inside(workload_dir: Path, adapter: ScriptedAdapter, work: Path, reading_id
         "assess", "--study", str(study), "--observations", imported["observation_set_id"], "--scorer", "text_facts_v1",
         "--references", made["references_id"], "--examples-dir", examples, quiet=True,
     )["assessment"]
-    call_hypotrail("report", "--study", str(study), "--out", str(work / "report.html"), "--examples-dir", examples, quiet=True)
     try:
         # The Assessment's per-Criterion aggregates; its per-Case file is never opened.
         criteria = json.loads((study / assessment["detailed_metrics_ref"]["path"]).read_text(encoding="utf-8"))["criteria"]
         rows = aggregates(assessment, criteria)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise HypotrailFailed(f"hypotrail assess gave no per-Criterion aggregates ({type(error).__name__})") from None
-    return counts, {"observation_set_ids": [imported["observation_set_id"]], "assessment_ids": [assessment["assessment_id"]], "aggregates": rows}
+    review = _decide(study, assessment["assessment_id"], rows, permit, candidate, where, reading_id)
+    call_hypotrail("report", "--study", str(study), "--out", str(work / "report.html"), "--examples-dir", examples, quiet=True)
+    return counts, {"observation_set_ids": [imported["observation_set_id"]], "assessment_ids": [assessment["assessment_id"]], "aggregates": rows}, review
+
+
+def _decide(study: Path, assessment_id: str, rows: list[dict], permit: reservations.Permit, candidate: str, where: Job, reading_id: str) -> dict:
+    """Records the job's verdict as one proxy Decision citing the Assessment, under the committed acceptance rule, and returns its review receipt (aggregates and ids only)."""
+    acceptance = permit.acceptance
+    values = [row["value"] for row in rows if row["name"] == acceptance.aggregate]
+    if len(values) != 1:
+        raise HypotrailFailed("hypotrail assess gave no aggregate the acceptance rule names")
+    value = values[0]
+    option = rules.held_out_share_at_least(value, acceptance.at_least)
+    source = rules.proxy_source(where.repository, permit, where.run)
+    question = f"{acceptance.rule}: accept Candidate {candidate} if its held-out {acceptance.aggregate} is at least {json.dumps(acceptance.at_least)}?"
+    sequence = call_hypotrail("status", "--study", str(study), quiet=True).get("write_sequence")
+    if type(sequence) is not int:
+        raise HypotrailFailed("hypotrail status gave no write sequence")
+    decision = call_hypotrail(
+        "decide", "--study", str(study), "--author", "proxy", "--source", source, "--question", question, "--option", option,
+        "--artifact", assessment_id, "--request-id", f"reading-{reading_id}-acceptance", "--read-sequence", str(sequence), quiet=True,
+    ).get("decision")
+    recorded = None if not isinstance(decision, dict) else tuple(decision.get(key) for key in ("author", "option", "source", "cited_ids"))
+    if recorded != ("proxy", option, source, [assessment_id]) or not isinstance(decision.get("decision_id"), str) or not decision["decision_id"]:
+        raise HypotrailFailed("hypotrail decide did not record the job's verdict as a proxy Decision under its source")
+    return {
+        "schema_version": REVIEW_VERSION, "proxy_decision_id": decision["decision_id"], "author": "proxy", "assessment_id": assessment_id,
+        "candidate": candidate, "rule": acceptance.rule, "aggregate": acceptance.aggregate, "value": value, "at_least": acceptance.at_least,
+        "option": option, "source": source,
+    }
