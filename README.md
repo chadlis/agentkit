@@ -16,7 +16,7 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
 
 - `src/agentkit/`: the package. `cli.py` is the `agentkit` command.
   - `cases.py`: reads a Workload's Cases by Partition, never its References; the held-out Partition only under the evaluator entry point.
-  - `adapters/`: the assistant adapters, `scripted` in `scripted.py` (replays authored fixture answers, no model) and `live` in `live.py` (calls an Anthropic model, opt-in, bounded by the live ceiling; tested with a fake client only); `agent.py`, the tool-using `scripted-tools` and `live-tools`, with `sql_tool.py`, its read-only SQL tools enforced by SQLite.
+  - `adapters/`: the assistant adapters, `scripted` in `scripted.py` (replays authored fixture answers, no model) and `live` in `live.py` (calls an Anthropic model, opt-in, bounded by the live ceiling; tested with a fake client only); `agent.py`, the tool-using `scripted-tools` and `live-tools`, with `sql_tool.py`, its read-only SQL tools enforced by SQLite. `inspect_agent.py`, the optional `inspect-tools`: the same tools in Inspect's own agent loop with a scripted mock model, needing the `inspect` extra.
   - `budget.py`: reads `budget.json` of the working directory and checks dev runs, both held-out limits and the live ceiling before a run spends.
   - `harness.py`: runs an adapter over (Case, Repeat) pairs, with a ledger record `running` before the first call, closed after the last.
   - `ledger.py`: the run ledger, `ledger/runs.jsonl` of the working directory, one record per run, and the answers each run recorded under `ledger/answers/`. A run that crashes stays `running`; the next run marks it `failed`.
