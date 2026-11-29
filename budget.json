@@ -1,8 +1,21 @@
 {
-  "reason": "First limits (chadlis/agentkit#5). The owner fixed the held-out budget before the first reading (https://github.com/chadlis/hypotrail/issues/75#issuecomment-7223332432, D-220). Live spending is off: the live ceiling is 0 and no model has a price, so every live run is refused until a pull request raises them with its reason.",
+  "reason": "First limits (chadlis/agentkit#5). The owner fixed the held-out budget before the first reading (https://github.com/chadlis/hypotrail/issues/75#issuecomment-7223332432, D-220). Live spending, 2026-11-29: the owner's words « 7 20 dollars mnt et après » set a live spending ceiling of 20 USD, for a first real run now and later ones. The ceiling is per invocation: 200 calls (30 dev Episodes of at most 6 model turns, and room for retries), 30,000,000 tokens (about 30 Episodes at their limits, every tool result at its 64 KiB cap; under 20 USD at the counted price) and 20 USD. One model is priced, the cheapest current Claude model for tool use, at its dearer rate card (prompts over 100,000 tokens), so that the ceiling never under-counts a long prompt; its prompts up to 100,000 tokens cost a fifth of it. docs/first-live-run.md gives the command and the estimate.",
   "dev_runs": 50,
   "held_out_readings": 1,
   "held_out_total_readings": 3,
-  "live": {"calls": 0, "tokens": 0, "usd": 0},
-  "prices": {}
+  "live": {
+    "calls": 200,
+    "tokens": 30000000,
+    "usd": 20
+  },
+  "prices": {
+    "claude-haiku-5-5": {
+      "input_usd_per_mtok": 0.5,
+      "output_usd_per_mtok": 2.5,
+      "cache_write_usd_per_mtok": 0.625,
+      "cache_read_usd_per_mtok": 0.05,
+      "as_of": "2026-11-29",
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing (Claude Haiku 5.5, prompts over 100,000 tokens; up to 100,000: 0.10 input, 0.125 5-minute cache write, 0.01 cache read, 0.50 output)"
+    }
+  }
 }

@@ -130,7 +130,9 @@ The kit reads `budget.json` from its working directory, the one that holds `ledg
 | `held_out_readings` | One held-out reading per Candidate. Both its name and its Configuration identify a previously read Candidate |
 | `held_out_total_readings` | Three spent held-out readings across all Candidates. A refused run spends nothing |
 | `live` | `{calls, tokens, usd}`: the ceiling of one live invocation. A ceiling of 0 refuses every live run |
-| `prices` | By model id, `{input_usd_per_mtok, output_usd_per_mtok, as_of, source}`: prices in USD per million tokens, each above 0 so that the spend ceiling binds, the date they were read and the public pricing page they were read from, as text |
+| `prices` | By model id, `{input_usd_per_mtok, output_usd_per_mtok, as_of, source}`: prices in USD per million tokens, each above 0 so that the spend ceiling binds, the date they were read and the public pricing page they were read from, as text. Optionally `cache_write_usd_per_mtok` and `cache_read_usd_per_mtok`, recorded as read: each above 0 and at most 1.25 times the input price, the rate the meter counts a cache token at, or the budget is invalid. A model with two rate cards is priced at its dearer one, so that the ceiling never under-counts |
+
+The versioned live ceiling is 200 calls, 30,000,000 tokens and 20 USD per invocation, with one priced model, set on the owner's words « 7 20 dollars mnt et après » (2026-11-29); `docs/first-live-run.md` is the procedure of the first live run, its cost estimate and its stop rule.
 
 A run that would exceed `dev_runs`, `held_out_readings` or `held_out_total_readings`, or a live run under a ceiling of 0, exits 8 with a ledger record `refused` that names the limit in its `reason`, and calls no adapter.
 

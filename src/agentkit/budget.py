@@ -14,6 +14,10 @@ KEYS = ("reason", "dev_runs", "held_out_readings", "live", "prices")
 TOTAL_READINGS = "held_out_total_readings"
 CEILING_KEYS = ("calls", "tokens", "usd")
 PRICE_KEYS = ("input_usd_per_mtok", "output_usd_per_mtok", "as_of", "source")
+# Optional: the cache prices read with the others, recorded and checked; the meter counts every cache token at `CACHE_PRICE_FACTOR` times the input price.
+CACHE_PRICE_KEYS = ("cache_write_usd_per_mtok", "cache_read_usd_per_mtok")
+# The multiple of the input price `live.Meter` counts a cache token at (`live.CACHE_PRICE_FACTOR`): a cache price above it would be under-counted.
+CACHE_PRICE_FACTOR = 1.25
 CEILING_REASONS = ("call_ceiling", "token_ceiling", "cost_ceiling")
 
 
@@ -107,11 +111,14 @@ def parse(content: bytes, path: Path | str) -> Budget:
     prices = data["prices"]
     for model, entry in prices.items() if isinstance(prices, dict) else [(None, None)]:
         if (
-            not isinstance(entry, dict) or set(entry) != set(PRICE_KEYS)
+            not isinstance(entry, dict) or not set(PRICE_KEYS) <= set(entry) <= set(PRICE_KEYS + CACHE_PRICE_KEYS)
             or not _positive(entry["input_usd_per_mtok"]) or not _positive(entry["output_usd_per_mtok"])
             or not isinstance(entry["as_of"], str) or not isinstance(entry["source"], str)
         ):
-            raise BudgetError(f"{path}: the price of {model!r} is {{{', '.join(PRICE_KEYS)}}}, with prices above 0 so that the spend ceiling binds")
+            raise BudgetError(f"{path}: the price of {model!r} is {{{', '.join(PRICE_KEYS)}}} and optionally {', '.join(CACHE_PRICE_KEYS)}, with prices above 0 so that the spend ceiling binds")
+        for key in CACHE_PRICE_KEYS:
+            if key in entry and not (_positive(entry[key]) and entry[key] <= CACHE_PRICE_FACTOR * entry["input_usd_per_mtok"]):
+                raise BudgetError(f"{path}: the {key} of {model!r} is above 0 and at most {CACHE_PRICE_FACTOR} times its input price, the rate the live ceiling counts a cache token at")
     return Budget(data["dev_runs"], data["held_out_readings"], Ceiling(live["calls"], live["tokens"], live["usd"]), prices, data.get(TOTAL_READINGS))
 
 
