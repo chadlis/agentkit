@@ -27,12 +27,12 @@ INVALID = (WorkloadError, ledger.LedgerError, budget.BudgetError, stops.StopsErr
 def add_run_options(parser: argparse.ArgumentParser, required: bool) -> None:
     parser.add_argument("--workload-dir", required=required, type=Path, metavar="DIR", help="the Workload directory of a Hypotrail checkout (for example hypotrail/examples/chinook_prose)")
     parser.add_argument("--set", required=required, choices=["dev", "public_check"], dest="partition", help="the Partition to run; the held-out set (public_check) is refused with exit 9 outside the evaluator job")
-    parser.add_argument("--adapter", required=required, choices=["scripted", "live", *agent.NAMES], help="scripted: replays the answers of an authored fixture, with no model; live: calls a model, opt-in and bounded by budget.json; scripted-tools and live-tools: the tool-using agent, with read-only SQL tools on --database, its model turns scripted by --script or asked of a model as live does")
+    parser.add_argument("--adapter", required=required, choices=["scripted", "live", *agent.NAMES], help="scripted: replays the answers of an authored fixture, with no model; live: calls a model, opt-in and bounded by budget.json; scripted-tools and live-tools: the tool-using agent, with read-only SQL tools on --database, its model turns scripted by --script or asked of a model as live does; inspect-tools: the same tools and script in Inspect's loop (the optional inspect extra), with no live model")
     parser.add_argument("--fixture", metavar="NAME", help="scripted only: the fixture it replays, fixtures/answers-NAME.jsonl of the Workload")
     parser.add_argument("--model", metavar="ID", help="live only: the Anthropic model id; there is no default")
     parser.add_argument("--live", action="store_true", help="live only: allow paid model calls, under the ceiling of budget.json")
-    parser.add_argument("--script", type=Path, metavar="FILE", help="scripted-tools only: the authored script of model turns it plays")
-    parser.add_argument("--database", type=Path, metavar="FILE", help="scripted-tools and live-tools only: the SQLite file of the Workload's data, checked against its data-manifest.json (for chinook_prose, examples/chinook/data/Chinook_Sqlite.sqlite)")
+    parser.add_argument("--script", type=Path, metavar="FILE", help="scripted-tools and inspect-tools only: the authored script of model turns it plays")
+    parser.add_argument("--database", type=Path, metavar="FILE", help="the tool-using adapters only: the SQLite file of the Workload's data, checked against its data-manifest.json (for chinook_prose, examples/chinook/data/Chinook_Sqlite.sqlite)")
     parser.add_argument("--repeats", type=int, metavar="N", help="run every Case N times, repeat 0 to N-1 (default 1)")
 
 
@@ -95,7 +95,15 @@ def _start(args: argparse.Namespace) -> str:
     if args.adapter in agent.NAMES:
         if args.database is None or args.fixture is not None:
             raise WorkloadError("the tool-using adapters need --database, and take no --fixture")
-        if args.adapter == agent.SCRIPTED_NAME:
+        if args.adapter == agent.INSPECT_NAME:
+            if args.script is None or args.model is not None or args.live:
+                raise WorkloadError("inspect-tools needs --script, and takes neither --model nor --live: it runs no live model")
+            try:
+                from agentkit.adapters import inspect_agent
+            except ImportError as error:
+                raise WorkloadError(f"inspect-tools needs Inspect, the optional inspect extra (uv sync --extra inspect): {error}") from error
+            adapter = inspect_agent.build(args.script, args.workload_dir, args.database)
+        elif args.adapter == agent.SCRIPTED_NAME:
             if args.script is None or args.model is not None or args.live:
                 raise WorkloadError("scripted-tools needs --script, and takes neither --model nor --live")
             adapter = agent.build_scripted(args.script, args.workload_dir, args.database)

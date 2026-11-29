@@ -2,7 +2,7 @@
 
 Two adapters share the loop. `scripted-tools` plays the model turns an authored script holds for a Case, with no model: its tool calls run for real on the database. `live-tools` asks an Anthropic model, opt-in, as the `live` adapter does, through the same `live.Meter` (timeouts, retries, the ceiling over every attempt). Each answer records every model turn, tool call and tool result in `trace`, written by this loop in the step vocabulary of Hypotrail's projection of an Inspect log (`src/hypotrail/agentic/projection.py`), so that `import agent` keeps them. No step comes from Inspect: the trace is the kit's own record, and its `producer.tool_use` says so.
 
-The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of the kit (`docs/design.md`, "Why the kit's loop is not Inspect's")."""
+The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of these two adapters (`docs/design.md`, "Why the kit's loop is not Inspect's"). The optional `inspect-tools` adapter (`inspect_agent`) plays the same script in Inspect's loop instead."""
 
 import hashlib
 import json
@@ -19,8 +19,10 @@ __all__ = ["Limits", "build_live", "build_scripted", "check_database", "read_cas
 
 SCRIPTED_NAME = "scripted-tools"
 LIVE_NAME = "live-tools"
-NAMES = (SCRIPTED_NAME, LIVE_NAME)
-ORIGINS = {SCRIPTED_NAME: "authored_fixture", LIVE_NAME: live.ORIGIN}
+# The same tools and script in Inspect's loop (`inspect_agent`, the optional `inspect` extra).
+INSPECT_NAME = "inspect-tools"
+NAMES = (SCRIPTED_NAME, LIVE_NAME, INSPECT_NAME)
+ORIGINS = {SCRIPTED_NAME: "authored_fixture", LIVE_NAME: live.ORIGIN, INSPECT_NAME: "authored_fixture"}
 MANIFEST = "data-manifest.json"
 CONFIGURATION = "external"
 # The live tool-using run's Configuration: the Workload's `external` system text and `TOOL_INSTRUCTION`.
@@ -303,6 +305,28 @@ def _script_turn(turn, where: str) -> dict:
     return turn
 
 
+def read_script(script: Path) -> tuple[dict[tuple[str, int], list[dict]], dict | None]:
+    """The model turns an authored script holds for each (Case, Repeat), and the settings every line declares (None when none does); `FixtureError` or `WorkloadError` for a malformed script."""
+    turns: dict[tuple[str, int], list[dict]] = {}
+    declared = []
+    for row in read_json_lines(script):
+        key = (row.get("case_id"), row.get("repeat"))
+        where = f"{script}: {key!r}"
+        if not isinstance(key[0], str) or type(key[1]) is not int or key in turns or not set(row) <= set(SCRIPT_KEYS):
+            raise FixtureError(f"{where}: each line is an object of {', '.join(SCRIPT_KEYS)}, with a case_id and a repeat, once per pair", f"{script}: each line needs a case_id and a repeat, once per pair")
+        if not isinstance(row.get("turns"), list) or not row["turns"]:
+            raise FixtureError(f"{where}: the line has no turns", f"{script}: a line has no turns")
+        turns[key] = [_script_turn(turn, where) for turn in row["turns"]]
+        declared.append(row.get("settings"))
+    if any(item != declared[0] for item in declared):
+        raise WorkloadError(f"{script}: the lines do not declare the same settings")
+    if declared and declared[0] is not None:
+        if not isinstance(declared[0], dict) or not all(isinstance(value, (str, int, float, bool)) or value is None for value in declared[0].values()):
+            raise WorkloadError(f"{script}: settings is a flat object")
+        return turns, declared[0]
+    return turns, None
+
+
 class ScriptedToolAgent(ToolAgent):
     """Plays the model turns of an authored script; its tool calls run for real. A pair the script holds no line for is `missing` (`no_answer`)."""
 
@@ -310,23 +334,9 @@ class ScriptedToolAgent(ToolAgent):
 
     def __init__(self, script: Path, database: Path, dataset_id: str, limits: Limits):
         super().__init__(database, dataset_id, limits)
-        self._turns: dict[tuple[str, int], list[dict]] = {}
-        declared = []
-        for row in read_json_lines(script):
-            key = (row.get("case_id"), row.get("repeat"))
-            where = f"{script}: {key!r}"
-            if not isinstance(key[0], str) or type(key[1]) is not int or key in self._turns or not set(row) <= set(SCRIPT_KEYS):
-                raise FixtureError(f"{where}: each line is an object of {', '.join(SCRIPT_KEYS)}, with a case_id and a repeat, once per pair", f"{script}: each line needs a case_id and a repeat, once per pair")
-            if not isinstance(row.get("turns"), list) or not row["turns"]:
-                raise FixtureError(f"{where}: the line has no turns", f"{script}: a line has no turns")
-            self._turns[key] = [_script_turn(turn, where) for turn in row["turns"]]
-            declared.append(row.get("settings"))
-        if any(item != declared[0] for item in declared):
-            raise WorkloadError(f"{script}: the lines do not declare the same settings")
-        if declared and declared[0] is not None:
-            if not isinstance(declared[0], dict) or not all(isinstance(value, (str, int, float, bool)) or value is None for value in declared[0].values()):
-                raise WorkloadError(f"{script}: settings is a flat object")
-            self.settings = declared[0] | self.settings
+        self._turns, declared = read_script(script)
+        if declared is not None:
+            self.settings = declared | self.settings
 
     def _ask(self, episode: Episode, max_tokens: int) -> Turn:
         turns = self._turns[(episode.case.case_id, episode.repeat)]
