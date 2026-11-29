@@ -4,7 +4,6 @@ import json
 import urllib.error
 from collections import Counter
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -28,7 +27,7 @@ class FakeClient:
 
     def complete(self, model: str, prompt: str, max_tokens: int):
         FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
-        return SimpleNamespace(text=f"an answer to: {prompt}", input_tokens=10, output_tokens=20)
+        return live.Completion(f"an answer to: {prompt}", 10, 20, "end_turn")
 
 
 @pytest.fixture
@@ -113,12 +112,12 @@ def test_a_price_that_is_not_positive_is_refused_before_any_call(five_cases, fak
 
 
 class FailingOnSecondCall(FakeClient):
-    """Answers the first call, then fails as an unreachable provider does."""
+    """Answers the first call, then fails with a client error, which is not retried (`test_live_hardening.py` covers the retries)."""
 
     def complete(self, model, prompt, max_tokens):
         if len(FakeClient.calls) == 1:
             FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
-            raise urllib.error.URLError("the provider cannot be reached")
+            raise urllib.error.HTTPError(live.MESSAGES_URL, 400, "Bad Request", None, None)
         return super().complete(model, prompt, max_tokens)
 
 
