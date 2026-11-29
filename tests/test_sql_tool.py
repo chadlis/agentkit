@@ -92,8 +92,8 @@ def test_the_size_cap_marks_the_result_truncated(database):
     assert result["truncated"] is True and result["row_count"] < 3
 
 
-# A recursive CTE is off the allow-list (SQLITE_RECURSIVE), as in Hypotrail: a cross join of the 3 invoices 14 times is long enough.
-LONG = "SELECT count(*) FROM " + ", ".join(f"Invoice i{n}" for n in range(14))
+# A recursive CTE is off the allow-list (SQLITE_RECURSIVE), as in Hypotrail: a cross join of the 3 invoices 16 times (43 million rows) is long enough on any runner.
+LONG = "SELECT count(*) FROM " + ", ".join(f"Invoice i{n}" for n in range(16))
 
 
 def test_a_recursive_query_is_denied(database):
@@ -108,7 +108,8 @@ def test_the_instruction_cap_stops_a_long_query(database):
 
 def test_the_time_cap_stops_a_long_query(database):
     sql = LONG
-    result = query(database, sql, sql_tool.QueryCaps(time_seconds=0.05))
+    # No instruction cap in the way: only the time cap can stop it.
+    result = query(database, sql, sql_tool.QueryCaps(time_seconds=0.01, max_instructions=10**15))
     assert result["error"]["code"] == sql_tool.TIME_LIMIT
 
 
