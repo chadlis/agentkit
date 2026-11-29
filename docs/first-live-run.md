@@ -23,7 +23,7 @@ The kit counts a call at one price per model. `budget.json` holds the dearer car
 
 The figures come from the request the run sends. The system text is 1,006 bytes (the Workload's `external` text and the kit's paragraph on the tools), the two tool declarations are 515 bytes, and the schema `describe_schema` returns is 7,002 bytes. Before each call the kit counts the request at one token per byte, which bounds its real token count.
 
-- **The bound.** In the worst case, an Episode uses all 6 turns and every tool result fills its 64 KiB cap. Turn k then sends about 1.6 KB plus (k - 1) results of about 66 KB: about 1.0 MB over the Episode, so at most about 1,000,000 input tokens, plus 4,000 output tokens. For 30 Episodes that is about 30,000,000 input and 120,000 output tokens. The token ceiling stops the run there. At the counted price that is 30 × 0.50 + 0.12 × 2.50 = **about 15.30 USD**, under the 20 USD ceiling, and the billed cost cannot be higher.
+- **The bound.** With parallel tool use off, a live turn makes at most one tool call. In the worst case an Episode uses all 6 turns and every tool result fills its 64 KiB cap: turn k resends about 1.6 KB and (k - 1) results of about 66 KB, about 1.0 MB of text over the Episode, which is at most about 1,000,000 input tokens, plus 4,000 output tokens. Thirty such Episodes are about 30,000,000 input and 120,000 output tokens. The token ceiling stops the run there, and what it can spend is bounded by the ceiling itself: at the counted price, 30,000,000 tokens cost 29.88 × 0.50 + 0.12 × 2.50 = **about 15.24 USD**, or about 18.98 USD if every input token were a cache token (counted at 0.625), both under the 20 USD ceiling; the billed cost cannot be higher. The ceiling bounds the spend, not the number of Episodes: before each call the kit reserves the request's length in bytes as JSON, where a tool result, a string inside the request, counts up to twice its size with its escapes, so a run of worst-case Episodes can reach the ceiling (exit 8) before its last Cases, which are then `missing`.
 - **The expected cost.** A typical Episode takes 3 or 4 turns: the schema once, one or two small query results, then the answer. That sends about 35 KB, roughly 10,000 input tokens, and returns up to about 1,000 output tokens, thinking included. For 30 Episodes, about 300,000 input and 30,000 output tokens: 0.3 × 0.10 + 0.03 × 0.50 = **about 0.05 USD billed** (prompts under 100,000 tokens), and 0.3 × 0.50 + 0.03 × 2.50 = **about 0.23 USD as the kit counts it**.
 
 This is an estimate. The ledger records what was spent: each exported line's `metadata.charged_usd` is what its attempts charged the ceiling, and `usage` holds the tokens and cost of its replies.
@@ -52,9 +52,9 @@ What the exit code means:
 | Exit | Meaning |
 |---|---|
 | 0 | The run completed |
-| 1 | A provider error stopped it |
+| 1 | A provider error, or a reply that is not the API's (`malformed_reply`), stopped it |
 | 2 | Refused before any call: no key, no price, a database not in the manifest |
-| 3 | The run completed and fired a stop rule (`failed-share@1`: more than 20 % of the answered lines failed) |
+| 3 | The run completed and fired a stop rule: `failed-share@1` (more than 20 % of the answered lines failed) or `budget-reached@1` (it spent the last of the `dev_runs`) |
 | 5 | An open stop refused the run |
 | 8 | Refused by the budget, or stopped at the ceiling |
 
@@ -76,8 +76,8 @@ uv run --locked --no-sync python -m hypotrail assess --study first-live-study --
 Stop at the first systematic error, and never rerun for a better score.
 
 A systematic error is one that would recur on a rerun. For example:
-- the same `metadata.reason` on several lines (`output_cap`, `token_limit`, `turn_limit`, `refusal`, `malformed_reply`);
-- a client error from the provider (exit 1, with an `http_status` in 4xx);
+- the same `metadata.reason` on several lines (`output_cap`, `token_limit`, `turn_limit`, `refusal`, `empty_answer`);
+- a client error from the provider or a malformed reply (exit 1; the line's `metadata` names it);
 - a stop file (exit 3);
 - the ceiling reached (exit 8);
 - a tool result that errs in the same way on several Cases.

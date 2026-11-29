@@ -101,7 +101,7 @@ def test_the_versioned_budget_allows_one_bounded_live_run_of_its_one_priced_mode
     assert entry["source"].startswith("https://platform.claude.com/docs/en/about-claude/pricing")
 
 
-def test_the_live_ceiling_bounds_match_one_dev_run_of_the_tool_using_agent():
+def test_the_live_ceiling_has_a_call_for_every_dev_model_turn_and_its_tokens_cost_less_than_its_usd():
     limits = budget.load(ROOT / "budget.json")
     episode = agent.Limits()
     # Every model turn of every dev Episode, with room for retries.
@@ -128,18 +128,6 @@ def test_a_cache_price_the_meter_would_under_count_is_refused():
             budget.parse(json.dumps(bad).encode(), "budget.json")
     without_cache = {key: value for key, value in entry.items() if not key.startswith("cache_")}
     assert budget.parse(json.dumps(good | {"prices": {MODEL: without_cache}}).encode(), "budget.json").price(MODEL).input_usd_per_mtok == 0.5
-
-
-def test_a_live_run_of_a_model_the_versioned_budget_does_not_price_is_refused_before_any_call(monkeypatch, tmp_path):
-    called = []
-    monkeypatch.setattr(live.AnthropicClient, "send", lambda self, *args, **kwargs: called.append(args))
-    monkeypatch.setenv("AGENTKIT_ANTHROPIC_API_KEY", "not-a-real-key")
-    workload = tmp_path / "w"
-    workload.mkdir()
-    (workload / "workload.json").write_text(json.dumps({"cases": {"dev": "dev.jsonl"}}), encoding="utf-8")
-    (workload / "dev.jsonl").write_text(json.dumps({"case_id": "C1", "question": "Q?", "group": "g", "family": "f"}) + "\n", encoding="utf-8")
-    code = main(["run", "--workload-dir", str(workload), "--set", "dev", "--adapter", "live", "--live", "--model", "claude-unpriced-model"])
-    assert (code, called, read_records()) == (2, [], [])
 
 
 def test_no_workflow_runs_a_live_adapter_or_holds_a_key():

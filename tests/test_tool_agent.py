@@ -486,3 +486,15 @@ def test_the_client_bounds_an_attempt_by_the_seconds_it_is_given(monkeypatch):
             live.AnthropicClient("not-a-real-key").send({"model": MODEL, "max_tokens": 16, "messages": []}, seconds=0.05)
     finally:
         release.set()
+
+
+def test_a_live_run_of_a_model_the_versioned_budget_does_not_price_is_refused_before_any_call(workload, monkeypatch, capsys):
+    called = []
+    monkeypatch.setattr(live.AnthropicClient, "send", lambda self, *args, **kwargs: called.append(args))
+    monkeypatch.setenv("AGENTKIT_ANTHROPIC_API_KEY", "not-a-real-key")
+    small = workload
+    for adapter in (["--adapter", "live"], ["--adapter", "live-tools", "--database", str(database_of(small))]):
+        capsys.readouterr()
+        code = main(["run", "--workload-dir", str(small), "--set", "dev", *adapter, "--live", "--model", "claude-unpriced-model"])
+        assert (code, called, read_records()) == (2, [], [])
+        assert "holds no price for the model 'claude-unpriced-model'" in capsys.readouterr().err
