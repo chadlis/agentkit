@@ -83,11 +83,15 @@ def test_a_scripted_episode_runs_the_real_tool_and_records_every_call_and_result
     assert result["app_tool_call_id"] == result["result"]["tool_call_id"] and result["tool_error"] is None
     assert first["trace"][0] == {"kind": "model_turn", "turn": 1, "stop_reason": "tool_calls", "native_stop_reason": "tool_use"}
     assert (first["metadata"]["turns"], first["metadata"]["tool_calls"]) == (2, 1)
-    assert first["producer"] == {"tool_use": "describe_schema,query_readonly"}
+    assert first["producer"] == {"tool_use": agent.PRODUCER_TOOL_USE}
+    assert "agentkit" in agent.PRODUCER_TOOL_USE and "not Inspect" in agent.PRODUCER_TOOL_USE
     assert [line["metadata"] for line in lines[1:]] == [{"reason": "no_answer"}] * 2
     settings = first["settings"]
     assert settings["configuration"] == "scripted-sql" and settings["data_snapshot"] == "small-store-1"
-    assert (settings["max_model_turns"], settings["max_tool_calls"]) == (6, 8)
+    # Hypotrail's `EpisodeLimits` names where the limits overlap; the kit's extra cap on tool calls is named apart.
+    assert (settings["model_turns"], settings["time_seconds"], settings["output_token_budget"], settings["max_output_tokens"]) == (6, 60, 4000, 1024)
+    assert (settings["token_budget_metering"], settings["parallel_tool_calls"], settings["tool_call_cap"]) == ("output", False, 8)
+    assert not {"tool_calls", "max_model_turns", "max_tool_calls", "max_seconds"} & set(settings)
     assert all(line["settings"] == settings for line in lines)
 
 
@@ -122,7 +126,7 @@ def test_describe_schema_and_an_unknown_tool_are_answered_and_recorded(workload,
 
 @pytest.mark.parametrize(("turns", "reason", "kinds"), [
     pytest.param([query("SELECT 1")] * 7, "turn_limit", ["model_turn", "tool_call", "tool_result"] * 6, id="turns"),
-    pytest.param([{"tool_calls": [{"name": "query_readonly", "input": {"sql": "SELECT 1"}}] * 9}], "tool_call_limit", None, id="tool-calls"),
+    pytest.param([{"tool_calls": [{"name": "query_readonly", "input": {"sql": "SELECT 1"}}] * 9}], "tool_call_cap", None, id="tool-calls"),
     pytest.param([query("SELECT 1"), {"text": "Customer 1 recei", "stop_reason": "max_tokens"}], "output_cap", ["model_turn", "tool_call", "tool_result", "model_turn", "final_answer"], id="output-cap"),
     pytest.param([query("SELECT 1"), {"text": "  "}], "empty_answer", None, id="empty"),
     pytest.param([query("SELECT 1")], "script_exhausted", None, id="script-exhausted"),
@@ -137,7 +141,7 @@ def test_an_episode_that_ends_without_a_usable_answer_is_a_failed_line_with_its_
     assert "raw_answer" not in lines[0]
     if kinds is not None:
         assert [step["kind"] for step in lines[0]["trace"]] == kinds
-    if reason == "tool_call_limit":
+    if reason == "tool_call_cap":
         assert sum(step["kind"] == "tool_result" for step in lines[0]["trace"]) == 8
 
 
@@ -215,7 +219,7 @@ class FakeClient:
     def __init__(self, key: str):
         self.key = key
 
-    def send(self, body: dict):
+    def send(self, body: dict, seconds: float = live.DEADLINE_SECONDS):
         FakeClient.bodies.append(json.loads(json.dumps(body)))
         reply = FakeClient.replies.pop(0) if FakeClient.replies else text_reply("Nothing more.")
         if isinstance(reply, BaseException):
@@ -337,5 +341,116 @@ def test_a_malformed_tool_use_block_stops_the_run_with_its_turn_in_the_trace(wor
     [record] = read_records()
     assert record["reason"] == "malformed_reply"
     line = exported(record["run_id"], tmp_path / "out")[0]
-    assert [step["kind"] for step in line["trace"]] == ["model_turn"]
+    # The reply came back with its usage: its tokens are known and kept, and the turn's tool calls are recorded, not run.
+    assert [step["kind"] for step in line["trace"]] == ["model_turn", "tool_call"]
+    assert (line["trace"][1]["native_tool_call_id"], line["trace"][1]["arguments"]) == ("toolu_1", "SELECT 1")
     assert (line["metadata"]["turns"], line["metadata"]["attempts"], line["metadata"]["charged_tokens"]) == (1, 1, 120)
+    assert (line["usage"][MODEL]["tokens"], line["metadata"]["tool_calls"]) == (120, 0)
+
+
+class Clock:
+    """A fake monotonic clock for the Episode and the meter; a backoff advances it."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.waits.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    clock.waits = []
+    monkeypatch.setattr(agent, "monotonic", clock)
+    monkeypatch.setattr(live, "monotonic", clock)
+    monkeypatch.setattr(live, "sleep", clock.sleep)
+    return clock
+
+
+class TimedClient(FakeClient):
+    """A fake client whose replies may advance the clock; keeps the seconds each attempt was given."""
+
+    given: list = []
+    steps: list = []
+
+    def send(self, body: dict, seconds: float = live.DEADLINE_SECONDS):
+        TimedClient.given.append(seconds)
+        advance = TimedClient.steps.pop(0) if TimedClient.steps else 0
+        TimedClient.clock.now += min(advance, seconds)
+        FakeClient.bodies.append(json.loads(json.dumps(body)))
+        reply = TimedClient.replies.pop(0) if TimedClient.replies else text_reply("Nothing more.")
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+
+@pytest.fixture
+def timed(fake, clock, monkeypatch):
+    TimedClient.replies, TimedClient.given, TimedClient.steps, TimedClient.clock = [], [], [], clock
+    monkeypatch.setattr(live, "AnthropicClient", TimedClient)
+    return TimedClient
+
+
+def test_each_attempt_is_given_at_most_what_is_left_of_the_episode_time(workload, timed, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    timed.replies = [tool_use_reply("SELECT 1"), text_reply("Done.")]
+    timed.steps = [25]
+    assert live_run(workload, "--live") == 0
+    # 60 s for the Episode: the first turn may take all of it, the second what the first left.
+    assert timed.given[:2] == [60, 35]
+
+
+def test_an_episode_whose_model_call_outlasts_its_time_limit_is_a_time_limit_line_and_the_run_goes_on(workload, timed, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    # The first turn replies after 20 s; the second hangs until the Episode's 60 s are spent, then times out.
+    timed.replies = [tool_use_reply("SELECT 1"), TimeoutError("the attempt took more than 40 seconds")]
+    timed.steps = [20, 1000]
+    assert live_run(workload, "--live") == 3  # one failed line of three fires failed-share@1; the run is not stopped
+    assert timed.given[:2] == [60, 40]
+    lines = exported(read_records()[0]["run_id"], tmp_path / "out")
+    first = lines[0]
+    assert (first["observation_status"], first["metadata"]["reason"]) == ("failed", "time_limit")
+    # Not retried: the Episode has no time left. The timed-out attempt is charged its whole bound, so the Episode's tokens are unknown.
+    assert (first["metadata"]["attempts"], first["metadata"]["turns"]) == (2, 1)
+    assert first["metadata"]["charged_tokens"] > 120 + live.MAX_OUTPUT_TOKENS
+    assert first["usage"][MODEL]["tokens"] is None
+    assert [step["kind"] for step in first["trace"]] == ["model_turn", "tool_call", "tool_result"]
+    assert [line["observation_status"] for line in lines[1:]] == ["produced", "produced"]
+
+
+def test_a_retry_wait_beyond_the_episode_time_is_not_waited_for(workload, timed, tmp_path):
+    import email.message
+    import io
+    import urllib.error
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    headers = email.message.Message()
+    headers["retry-after"] = "30"
+    timed.replies = [tool_use_reply("SELECT 1"), urllib.error.HTTPError(live.MESSAGES_URL, 429, "Too Many Requests", headers, io.BytesIO(b"{}"))]
+    timed.steps = [40]
+    assert live_run(workload, "--live") == 3
+    first = exported(read_records()[0]["run_id"], tmp_path / "out")[0]
+    assert (first["metadata"]["reason"], first["metadata"]["attempts"]) == ("time_limit", 2)
+    # The 429 was charged nothing: the Episode's tokens are known.
+    assert first["usage"][MODEL]["tokens"] == 120 and first["metadata"]["charged_tokens"] == 120
+    assert timed.clock.waits == []
+
+
+def test_the_client_bounds_an_attempt_by_the_seconds_it_is_given(monkeypatch):
+    import threading
+    release = threading.Event()
+
+    def urlopen(request, timeout, **_):
+        release.wait(5)
+        raise AssertionError("not reached in time")
+
+    monkeypatch.setattr(live.urllib.request, "urlopen", urlopen)
+    try:
+        with pytest.raises(TimeoutError):
+            live.AnthropicClient("not-a-real-key").send({"model": MODEL, "max_tokens": 16, "messages": []}, seconds=0.05)
+    finally:
+        release.set()

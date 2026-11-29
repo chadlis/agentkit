@@ -1,8 +1,8 @@
 """The tool-using agent (`docs/design.md`, section 5, "The tool-using agent"): a model answers each Case in a loop of turns, with the read-only SQL tools of `sql_tool` on the Workload's database, bounded by its Episode limits and, live, by the live ceiling.
 
-Two adapters share the loop. `scripted-tools` plays the model turns an authored script holds for a Case, with no model: its tool calls run for real on the database. `live-tools` asks an Anthropic model, opt-in, as the `live` adapter does, through the same `live.Meter` (timeouts, retries, the ceiling over every attempt). Each answer records every model turn, tool call and tool result in `trace`, in the steps of Hypotrail's projection of an Inspect log (`src/hypotrail/agentic/projection.py`), so that `import agent` keeps them.
+Two adapters share the loop. `scripted-tools` plays the model turns an authored script holds for a Case, with no model: its tool calls run for real on the database. `live-tools` asks an Anthropic model, opt-in, as the `live` adapter does, through the same `live.Meter` (timeouts, retries, the ceiling over every attempt). Each answer records every model turn, tool call and tool result in `trace`, written by this loop in the step vocabulary of Hypotrail's projection of an Inspect log (`src/hypotrail/agentic/projection.py`), so that `import agent` keeps them. No step comes from Inspect: the trace is the kit's own record, and its `producer.tool_use` says so.
 
-The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of the kit."""
+The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of the kit (`docs/design.md`, "Why the kit's loop is not Inspect's")."""
 
 import hashlib
 import json
@@ -26,6 +26,10 @@ CONFIGURATION = "external"
 # The live tool-using run's Configuration: the Workload's `external` system text and `TOOL_INSTRUCTION`.
 LIVE_CONFIGURATION = "external+sql_tools"
 TOOLS = f"{sql_tool.DESCRIBE_SCHEMA},{sql_tool.QUERY_READONLY}"
+# What every line declares in `producer.tool_use`, which Hypotrail records as declared: the tools, and the loop that called them.
+PRODUCER_TOOL_USE = f"agentkit's own loop, not Inspect: {TOOLS}"
+# The reason of an Episode stopped by the kit's cap on tool calls. Hypotrail has no such limit (Inspect cannot enforce one), so the name avoids its `{limit.type}_limit` stop reasons: its import reads the Episode as failed for a reason of the producer, never scored false.
+TOOL_CALL_CAP = "tool_call_cap"
 # Appended to the Workload's `external` system text: the Workload's assistant answers in prose without seeing the data; this one may look it up.
 TOOL_INSTRUCTION = (
     "\n\nYou can look the data up with two tools: describe_schema returns the tables, columns, types and foreign-key relations of the database, "
@@ -44,22 +48,26 @@ TURN_KEYS = ("text", "tool_calls", "stop_reason")
 
 @dataclass(frozen=True)
 class Limits:
-    """The Episode limits: Hypotrail's `EpisodeLimits` defaults (AG-11, and #50 for the output token budget)."""
+    """The Episode limits: Hypotrail's `EpisodeLimits` defaults (AG-11, and #50 for the output token budget), and the kit's own cap on tool calls."""
 
     model_turns: int = 6
-    tool_calls: int = 8
-    # Wall-clock time of the Episode, retries and backoffs included, as Inspect's `time_limit` that Hypotrail sets; checked before each model turn and each tool call.
+    # The kit's own cap: Hypotrail's `tool_calls` is not enforceable under Inspect and bounds nothing there.
+    tool_call_cap: int = 8
+    # Wall-clock time of the Episode, as Inspect's `time_limit` that Hypotrail sets: it bounds every model call in flight, its retries and backoffs included, and is checked before each model turn and each tool call.
     time_seconds: float = 60
     output_token_budget: int = 4_000
     max_output_tokens: int = live.MAX_OUTPUT_TOKENS
 
     def settings(self) -> dict:
+        """Under the names of Hypotrail's `requested_limits` where they overlap; `tool_call_cap` is the kit's own."""
         return {
-            "max_model_turns": self.model_turns,
-            "max_tool_calls": self.tool_calls,
-            "max_seconds": self.time_seconds,
+            "model_turns": self.model_turns,
+            "time_seconds": self.time_seconds,
             "output_token_budget": self.output_token_budget,
+            "token_budget_metering": "output",
             "max_output_tokens": self.max_output_tokens,
+            "parallel_tool_calls": False,
+            "tool_call_cap": self.tool_call_cap,
         }
 
 
@@ -121,6 +129,9 @@ class Episode:
     def elapsed(self) -> float:
         return monotonic() - self.started
 
+    def time_left(self) -> float:
+        return self.limits.time_seconds - self.elapsed()
+
     def summary(self) -> dict:
         metadata = {"turns": self.turns, "tool_calls": self.tool_calls, "elapsed_seconds": self.elapsed()}
         if self.calls:
@@ -163,7 +174,7 @@ class ToolAgent:
         return {"error": {"code": UNKNOWN_TOOL, "message": f"there is no tool {name!r}"}}, {"type": PARSING}
 
     def _fields(self, episode: Episode, status: str, **extra) -> dict:
-        fields = {"observation_status": status, **extra, "producer": {"tool_use": TOOLS}, "trace": episode.steps}
+        fields = {"observation_status": status, **extra, "producer": {"tool_use": PRODUCER_TOOL_USE}, "trace": episode.steps}
         usage = self._usage(episode)
         if usage is not None:
             fields["usage"] = usage
@@ -195,8 +206,8 @@ class ToolAgent:
             episode.messages.append({"role": "assistant", "content": list(completion.content)})
             results = []
             for use in uses:
-                if episode.tool_calls >= limits.tool_calls:
-                    raise Stop("tool_call_limit")
+                if episode.tool_calls >= limits.tool_call_cap:
+                    raise Stop(TOOL_CALL_CAP)
                 episode.tool_calls += 1
                 episode.steps.append({"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]})
                 if episode.elapsed() >= limits.time_seconds:
@@ -225,6 +236,9 @@ class ToolAgent:
                 text = self._turn(episode)
             except Stop as stop:
                 return Answer(fields=self._failed(episode, stop.reason))
+            except live.TimeUp as up:
+                # The Episode's time ran out during a model call: a `time_limit` line, as Inspect's `time_limit` ends a sample, and the run goes on.
+                return Answer(fields=self._timed_out(episode, up))
             except CeilingReached as reached:
                 if episode.turns == 0:
                     raise  # never sent: the pair is `missing`
@@ -237,13 +251,30 @@ class ToolAgent:
                 metadata = failed | {name: prior[name] for name in ("turns", "tool_calls", "elapsed_seconds")}
                 for name in ("attempts", "charged_tokens", "charged_usd"):
                     metadata[name] = prior.get(name, 0) + failed.get(name, 0)
-                fields = {"observation_status": "failed", "producer": {"tool_use": TOOLS}, "trace": episode.steps, "metadata": metadata}
+                fields = {"observation_status": "failed", "producer": {"tool_use": PRODUCER_TOOL_USE}, "trace": episode.steps, "metadata": metadata}
                 if self.is_live:
-                    # The failed call's tokens are unknown, so the Episode's are.
-                    fields["usage"] = {self.settings["model"]: {"tokens": None, "latency_seconds": None, "cost_usd": None}}
+                    fields["usage"] = self._usage_with(episode, ((stopped.fields or {}).get("usage") or {}).get(self.settings["model"]))
                 raise RunStopped(stopped.reason, str(stopped), fields) from stopped
             if text is not None:
                 return Answer(fields=self._fields(episode, "produced", raw_answer=text))
+
+
+    def _timed_out(self, episode: Episode, up: "live.TimeUp") -> dict:
+        fields = self._failed(episode, "time_limit")
+        metadata = fields["metadata"]
+        for name, value in (("attempts", up.attempts), ("charged_tokens", up.charged_tokens), ("charged_usd", up.charged_usd)):
+            metadata[name] = metadata.get(name, 0) + value
+        if self.is_live:
+            spent = {"tokens": 0, "latency_seconds": 0.0, "cost_usd": 0.0} if up.tokens_known else None
+            fields["usage"] = self._usage_with(episode, spent)
+        return fields
+
+    def _usage_with(self, episode: Episode, failed: dict | None) -> dict:
+        """The Episode's usage with what a failed call spent: unknown (`null`) when that call's tokens are."""
+        usage = self._usage(episode)[self.settings["model"]]
+        if failed is None or failed.get("tokens") is None:
+            return {self.settings["model"]: {"tokens": None, "latency_seconds": None, "cost_usd": None}}
+        return {self.settings["model"]: {name: (usage[name] or 0) + (failed.get(name) or 0) for name in ("tokens", "latency_seconds", "cost_usd")}}
 
 
 class ScriptExhausted(Stop):
@@ -336,13 +367,26 @@ class LiveToolAgent(ToolAgent):
         }
         input_bound = len(json.dumps(body).encode("utf-8")) + live.FRAMING_TOKENS
         label = f"{episode.case.case_id}, turn {episode.turns + 1}"
-        call = self.meter.attempt(lambda most: self._client.send(body | {"max_tokens": most}), input_bound, label, max_tokens)
+        call = self.meter.attempt(
+            lambda most: self._client.send(body | {"max_tokens": most}, seconds=max(0.0, episode.time_left())),
+            input_bound, label, max_tokens, time_left=episode.time_left,
+        )
         if not _valid_tool_uses(call.completion):
+            # The reply came back with its usage: its tokens are the Episode's, and its tool calls are recorded, not run.
             episode.calls.append(call)
             episode.turns += 1
+            episode.output_tokens += call.completion.output_tokens
             episode.steps.append({"kind": "model_turn", "turn": episode.turns, "stop_reason": STOP_REASONS.get(call.completion.stop_reason, "unknown"), "native_stop_reason": call.completion.stop_reason})
+            for block in call.completion.content:
+                if block.get("type") == "tool_use":
+                    episode.steps.append({"kind": "tool_call", "native_tool_call_id": block.get("id"), "function": block.get("name"), "arguments": block.get("input")})
             malformed = live.MalformedReply("a tool_use block has no id, name or input object")
-            raise RunStopped(live.MALFORMED_REPLY, str(malformed), {"observation_status": "failed", "metadata": {"reason": live.MALFORMED_REPLY, "error": f"MalformedReply: {malformed}", "attempts": 0, "charged_tokens": 0, "charged_usd": 0.0}})
+            # Already counted in `episode.calls`: the stop adds nothing to the Episode's attempts, charges or tokens.
+            raise RunStopped(live.MALFORMED_REPLY, str(malformed), {
+                "observation_status": "failed",
+                "usage": {self._model: {"tokens": 0, "latency_seconds": 0.0, "cost_usd": 0.0}},
+                "metadata": {"reason": live.MALFORMED_REPLY, "error": f"MalformedReply: {malformed}", "attempts": 0, "charged_tokens": 0, "charged_usd": 0.0},
+            })
         return Turn(call.completion, call)
 
     def _usage(self, episode: Episode) -> dict:

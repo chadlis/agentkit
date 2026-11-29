@@ -143,3 +143,165 @@ def test_a_database_that_cannot_be_opened_is_a_result_with_an_error_not_a_crash(
     assert sql_tool.run_query(missing, "SELECT 1", "x")["error"]["code"] == sql_tool.SQL_ERROR
     assert sql_tool.schema_description(missing)["error"]["code"] == sql_tool.SQL_ERROR
     assert not missing.exists()
+
+
+# Drift: the copied policy against Hypotrail's SQL tool at the checkout the end-to-end tests use (the pinned commit in CI).
+# The intentional differences are listed in `docs/design.md` ("The tool-using agent"); none of them is compared here.
+
+import ast  # noqa: E402
+import os  # noqa: E402
+
+from conftest import hypotrail_checkout  # noqa: E402
+
+HYPOTRAIL_SQL_TOOL = Path("src") / "hypotrail" / "agentic" / "sql_tool.py"
+HYPOTRAIL_DATA = Path("src") / "hypotrail" / "core" / "data.py"
+OWN = Path(sql_tool.__file__)
+
+
+def twin_or_skip(message: str):
+    if os.environ.get("AGENTKIT_REQUIRE_TWIN") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
+@pytest.fixture(scope="module")
+def hypotrail_tool() -> ast.Module:
+    path = hypotrail_checkout() / HYPOTRAIL_SQL_TOOL
+    if not path.is_file():
+        twin_or_skip(f"no Hypotrail SQL tool at {path}: set HYPOTRAIL_CHECKOUT to a Hypotrail checkout")
+    return ast.parse(path.read_text(encoding="utf-8"))
+
+
+def constant(node: ast.AST):
+    """The value of a constant expression of literals and arithmetic: no name is looked up, nothing is called but `frozenset`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "frozenset" and len(node.args) == 1:
+        return frozenset(ast.literal_eval(node.args[0]))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Add)):
+        left, right = constant(node.left), constant(node.right)
+        return left * right if isinstance(node.op, ast.Mult) else left + right
+    return ast.literal_eval(node)
+
+
+def module_constants(tree: ast.Module) -> dict:
+    found = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                found[node.targets[0].id] = constant(node.value)
+            except (ValueError, TypeError):
+                pass
+    return found
+
+
+def class_named(tree: ast.Module, *names: str) -> ast.ClassDef:
+    return next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name in names)
+
+
+def function_named(scope, name: str) -> ast.FunctionDef:
+    return next(node for node in ast.walk(scope) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name)
+
+
+def body_of(function: ast.FunctionDef) -> str:
+    """The function's statements without its docstring, as an AST dump: comments, layout and names of the function itself do not count."""
+    body = function.body[1:] if function.body and isinstance(function.body[0], ast.Expr) and isinstance(function.body[0].value, ast.Constant) else function.body
+    return "\n".join(ast.dump(statement) for statement in body)
+
+
+def strings_in(scope) -> set[str]:
+    return {node.value for node in ast.walk(scope) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+
+
+def test_the_allow_list_error_codes_and_progress_interval_are_hypotrails(hypotrail_tool):
+    theirs, ours = module_constants(hypotrail_tool), module_constants(ast.parse(OWN.read_text(encoding="utf-8")))
+    for name in ("ALLOWED_FUNCTIONS", "DENIED_ACTION", "SQL_ERROR", "MULTIPLE_STATEMENTS", "TIME_LIMIT", "INSTRUCTION_LIMIT", "PROGRESS_INTERVAL"):
+        assert ours[name] == theirs[name], name
+    assert sql_tool.ALLOWED_FUNCTIONS == theirs["ALLOWED_FUNCTIONS"]
+
+
+def test_the_query_caps_are_hypotrails(hypotrail_tool):
+    caps = class_named(hypotrail_tool, "QueryCaps")
+    theirs = {node.target.id: constant(node.value) for node in caps.body if isinstance(node, ast.AnnAssign)}
+    assert sql_tool.QueryCaps().as_dict() == theirs
+
+
+def test_the_authorizer_decides_as_hypotrails(hypotrail_tool):
+    ours = ast.parse(OWN.read_text(encoding="utf-8"))
+    assert body_of(function_named(class_named(ours, "Authorizer"), "__call__")) == body_of(function_named(class_named(hypotrail_tool, "_Authorizer"), "__call__"))
+    assert body_of(function_named(ours, "declared_tables")) == body_of(function_named(hypotrail_tool, "declared_tables"))
+
+
+def test_the_restrictions_of_a_connection_and_the_fetch_are_hypotrails(hypotrail_tool):
+    # No attached database, the authorizer, and the progress handler, as `restrict_connection` and `run_query` set them.
+    theirs = function_named(hypotrail_tool, "restrict_connection")
+    assert "connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)" in ast.unparse(theirs)
+    assert "connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)" in ast.unparse(function_named(ast.parse(OWN.read_text(encoding="utf-8")), "run_query"))
+    for name in ("_within_size",):
+        assert body_of(function_named(ast.parse(OWN.read_text(encoding="utf-8")), name)) == body_of(function_named(hypotrail_tool, name))
+    fetch = {"cursor.fetchmany(caps.max_rows + 1)", "connection.set_progress_handler(watcher, PROGRESS_INTERVAL)", "cursor.execute(sql)"}
+    for source in (ast.unparse(function_named(hypotrail_tool, "run_query")), ast.unparse(function_named(ast.parse(OWN.read_text(encoding="utf-8")), "run_query"))):
+        assert all(line in source for line in fetch)
+
+
+def test_the_schema_reads_the_same_tables_and_pragmas(hypotrail_tool):
+    ours = function_named(ast.parse(OWN.read_text(encoding="utf-8")), "_schema")
+    theirs = function_named(hypotrail_tool, "schema_description")
+    assert strings_in(ours) == strings_in(theirs) - {theirs.body[0].value.value}
+
+
+def test_the_tool_descriptions_are_hypotrails(hypotrail_tool):
+    declared = {declaration["name"]: declaration for declaration in sql_tool.DECLARATIONS}
+    describe = function_named(function_named(hypotrail_tool, "describe_schema"), "execute")
+    query_tool = function_named(function_named(hypotrail_tool, "query_readonly"), "execute")
+    assert declared["describe_schema"]["description"] == ast.get_docstring(describe)
+    summary, _, arguments = ast.get_docstring(query_tool).partition("\n\nArgs:\n")
+    assert declared["query_readonly"]["description"] == summary
+    assert arguments.strip() == "sql: " + declared["query_readonly"]["input_schema"]["properties"]["sql"]["description"]
+
+
+def test_the_file_is_opened_as_hypotrail_opens_it():
+    path = hypotrail_checkout() / HYPOTRAIL_DATA
+    if not path.is_file():
+        twin_or_skip(f"no Hypotrail data module at {path}: set HYPOTRAIL_CHECKOUT to a Hypotrail checkout")
+    theirs = ast.unparse(function_named(ast.parse(path.read_text(encoding="utf-8")), "open_sqlite_readonly"))
+    ours = ast.unparse(function_named(ast.parse(OWN.read_text(encoding="utf-8")), "open_readonly"))
+    for line in ("'?mode=ro'", "uri=True", "connection.enable_load_extension(False)"):
+        assert line in theirs and line in ours, line
+
+
+def hypotrail_sql_tool(monkeypatch):
+    """Hypotrail's SQL tool module at the checkout, loaded without Inspect: `run_query` and `schema_description` need neither Inspect nor anyio, so the two are stood in for, and only the tools' wrappers would use them."""
+    import importlib.util
+    import sys
+    import types
+    path = hypotrail_checkout() / HYPOTRAIL_SQL_TOOL
+    try:
+        import hypotrail.core.data  # noqa: F401  (the read-only opener the tool imports)
+    except ImportError as error:
+        twin_or_skip(f"Hypotrail is not installed here ({error}): uv pip install ./hypotrail")
+    if not path.is_file():
+        twin_or_skip(f"no Hypotrail SQL tool at {path}: set HYPOTRAIL_CHECKOUT to a Hypotrail checkout")
+    inspect_tool = types.ModuleType("inspect_ai.tool")
+    inspect_tool.Tool, inspect_tool.tool = object, lambda function: function
+    for name, module in (("anyio", types.ModuleType("anyio")), ("inspect_ai", types.ModuleType("inspect_ai")), ("inspect_ai.tool", inspect_tool)):
+        if name not in sys.modules:
+            monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("hypotrail_sql_tool_at_checkout", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT InvoiceId, round(Total, 2) FROM Invoice ORDER BY InvoiceId",
+    "SELECT c.Country, count(*) FROM Invoice i JOIN Customer c ON c.CustomerId = i.CustomerId WHERE c.FirstName LIKE 'A%' GROUP BY c.Country",
+    "DELETE FROM Invoice", "ATTACH DATABASE ':memory:' AS other", "PRAGMA table_info(Invoice)", "SELECT random()",
+    "SELECT name FROM sqlite_master", "SELECT 1; SELECT 2", "SELEC 1",
+    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3) SELECT x FROM n",
+])
+def test_both_tools_give_the_same_result_on_the_same_file(database, sql, monkeypatch):
+    theirs = hypotrail_sql_tool(monkeypatch)
+    ours = sql_tool.run_query(database, sql, "agentkit-test-1")
+    their = theirs.run_query(database, sql)
+    assert their.pop("tool_call_id").startswith("hypotrail-") and ours.pop("tool_call_id") == "agentkit-test-1"
+    assert ours == their
+    assert sql_tool.schema_description(database) == theirs.schema_description(database)
