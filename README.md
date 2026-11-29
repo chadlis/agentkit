@@ -16,12 +16,12 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
 
 - `src/agentkit/`: the package. `cli.py` is the `agentkit` command.
   - `cases.py`: reads a Workload's Cases by Partition, never its References; the held-out Partition only under the evaluator entry point.
-  - `adapters/`: the assistant adapters, `scripted` (replays authored fixture answers, no model) and `live` (calls an Anthropic model, opt-in, bounded by the live ceiling; tested with a fake client only); `agent.py`, the tool-using `scripted-tools` and `live-tools`, with `sql_tool.py`, its read-only SQL tools enforced by SQLite.
+  - `adapters/`: the assistant adapters, `scripted` in `scripted.py` (replays authored fixture answers, no model) and `live` in `live.py` (calls an Anthropic model, opt-in, bounded by the live ceiling; tested with a fake client only); `agent.py`, the tool-using `scripted-tools` and `live-tools`, with `sql_tool.py`, its read-only SQL tools enforced by SQLite.
   - `budget.py`: reads `budget.json` of the working directory and checks dev runs, both held-out limits and the live ceiling before a run spends.
   - `harness.py`: runs an adapter over (Case, Repeat) pairs, with a ledger record `running` before the first call, closed after the last.
   - `ledger.py`: the run ledger, `ledger/runs.jsonl` of the working directory, one record per run, and the answers each run recorded under `ledger/answers/`. A run that crashes stays `running`; the next run marks it `failed`.
   - `rules.py`: the named decision rules, `keep-higher-dev-score@1` first, and `held-out-share-at-least@1`, the evaluator job's acceptance rule.
-  - `export.py`: writes `answers.jsonl` and `population.json` for `import agent`, from a `completed` ledger run, or one the harness stopped at the live ceiling (its unreached pairs are `missing`, with the reason).
+  - `export.py`: writes `answers.jsonl` and `population.json` for `import agent`, from a `completed` ledger run, or one the harness stopped with a reason (the live ceiling, a provider error; its unreached pairs are `missing`, with the reason).
   - `decisions.py`: the decision log, with its `HUMAN`, `RELAYED` and `PROXY` marks, and its citation. A process marked `conductor` or `evaluator` (`AGENTKIT_PROCESS`, inherited by its children) cannot write `HUMAN` or `RELAYED`.
   - `stops.py`: the rules of `stops.json` and the stop files under `stops/`, open until a `HUMAN` decision cites them.
   - `conductor.py`: the automatic loop on the dev set, under budget: it runs Hypotrail `import agent`, `assess` and `compare` as a subprocess, in a temporary Study it deletes, keeps only the Comparison's delta, writes `PROXY` decisions under `keep-higher-dev-score@1`, and leaves a note in `ledger/conductor/`.
@@ -29,8 +29,9 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
   - `evaluator.py`: the entry point of the evaluator job; it checks that it runs in a job of `evaluator.yml`.
   - `evaluator_job.py`: the held-out reading, with the harness, export, Hypotrail Study and proxy Decision inside the job and an aggregate report and its review receipt outside it.
   - `reservations.py`: the evaluator's budget check against committed reservation history.
+  - `readings.py`: the evaluator's `reading.jsonl`, the outcome metadata of a reading, with nothing of its pairs.
 - `tests/`: offline tests; no network, no model call (`test_offline.py` reruns the suite with every socket blocked). `tests/e2e/test_dev_end_to_end.py` runs the export through Hypotrail's `init`, `import agent`, `assess`, `compare` and a proxy `decide` whose `--source` is the `agentkit cite` line of the kit's own `PROXY` decision, and imports a three-repeat export and one with `failed` and `missing` lines. `tests/e2e/test_tool_agent_end_to_end.py` imports and assesses a `scripted-tools` export with its traces. `tests/test_sql_tool.py` also compares the copied SQL policy with Hypotrail's SQL tool at the checkout. `tests/e2e/test_conduct.py` runs `agentkit conduct` against the pinned Hypotrail, and `tests/e2e/test_evaluate.py` runs `agentkit evaluate` there with the variables of an evaluator job imitated.
-- `.github/workflows/`: `ci.yml` (pytest), `e2e.yml` (the whole suite against Hypotrail checked out at `hypotrail.pin`, or at `hypotrail_ref` when dispatched) and `evaluator.yml` (the evaluator job: manual dispatch only, in the protected environment `held-out`, no secret).
+- `.github/workflows/`: `ci.yml` (pytest, then the online check of the relayed quotes), `e2e.yml` (the whole suite against Hypotrail checked out at `hypotrail.pin`, or at `hypotrail_ref` when dispatched) and `evaluator.yml` (the evaluator job: manual dispatch only, in the protected environment `held-out`, no secret).
 - `fixtures/tool-agent-chinook-prose-dev.jsonl`: the authored script of `scripted-tools` for 15 dev Cases of the twin.
 - `budget.json`: the kit's limits and model prices, raised only by a pull request that says why.
 - `reservations.jsonl`: the append-only metadata of evaluator reservations and owner-only returns.
