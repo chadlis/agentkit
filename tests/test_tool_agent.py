@@ -316,6 +316,38 @@ def test_the_output_token_budget_of_an_episode_bounds_each_turn(workload, fake, 
     assert len(fake.bodies) == 4 + 2
 
 
+@pytest.mark.parametrize("tool_use", [False, True], ids=["answer", "tool-call"])
+def test_a_turn_cut_at_the_bound_the_token_budget_left_is_a_token_limit_not_the_output_cap(workload, fake, tmp_path, tool_use):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    cut = tool_use_reply("SELECT 1", output_tokens=500) if tool_use else text_reply("Customer 1 recei", output_tokens=500)
+    fake.replies = [tool_use_reply("SELECT 1", output_tokens=1000)] * 3 + [tool_use_reply("SELECT 1", output_tokens=500), live.Completion(cut.text, 100, 500, "max_tokens", 0, cut.content)]
+    live_run(workload, "--live")
+    # 4,000 - 3,500 leaves 500, under the 1,024 cap: the budget, not the cap, cut the fifth turn.
+    assert fake.bodies[4]["max_tokens"] == 500
+    line = exported(read_records()[0]["run_id"], tmp_path / "out")[0]
+    assert line["metadata"]["reason"] == "token_limit"
+
+
+def test_a_client_error_when_the_episode_time_is_out_still_stops_the_run(workload, timed, tmp_path):
+    import urllib.error
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    timed.replies = [tool_use_reply("SELECT 1"), urllib.error.HTTPError(live.MESSAGES_URL, 401, "Unauthorized", None, None)]
+    timed.steps = [20, 1000]
+    assert live_run(workload, "--live") == 1
+    [record] = read_records()
+    assert record["reason"] == "provider_error"
+
+
+def test_no_attempt_starts_with_less_than_a_second_of_episode_time_left(workload, timed, tmp_path):
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    timed.replies = [tool_use_reply("SELECT 1"), text_reply("Done.")]
+    timed.steps = [59.5]
+    assert live_run(workload, "--live") == 3
+    first = exported(read_records()[0]["run_id"], tmp_path / "out")[0]
+    assert (first["metadata"]["reason"], first["metadata"]["attempts"]) == ("time_limit", 1)
+    assert first["usage"][MODEL]["tokens"] == 120
+
+
 def test_a_refused_or_unexpected_final_turn_is_a_failed_line(workload, fake, tmp_path):
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     fake.replies = [text_reply("", stop_reason="refusal"), text_reply("Paused.", stop_reason="pause_turn")]

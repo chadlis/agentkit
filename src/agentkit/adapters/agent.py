@@ -194,7 +194,8 @@ class ToolAgent:
         left = limits.output_token_budget - episode.output_tokens
         if left < live.MIN_OUTPUT_TOKENS:
             raise Stop("token_limit")
-        turn = self._ask(episode, min(limits.max_output_tokens, left))
+        bound = min(limits.max_output_tokens, left)
+        turn = self._ask(episode, bound)
         completion = turn.completion
         episode.turns += 1
         if turn.call is not None:
@@ -222,12 +223,19 @@ class ToolAgent:
             # Tool calls the turn did not finish (cut by the output bound, or another stop reason): recorded, not run.
             for use in uses:
                 episode.steps.append({"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]})
-            raise Stop(live.unusable(completion) or "unexpected_stop_reason")
+            raise Stop(self._cut_reason(completion, bound) or "unexpected_stop_reason")
         episode.steps.append({"kind": "final_answer", "text": completion.text})
-        reason = live.unusable(completion)
+        reason = self._cut_reason(completion, bound)
         if reason is not None:
             raise Stop(reason)
         return completion.text
+
+    def _cut_reason(self, completion: live.Completion, bound: int) -> str | None:
+        """Why a turn's reply is no answer: `live.unusable`, except that a turn cut at a bound the Episode's token budget shrank below the per-turn cap is `token_limit`, the budget's stop (Inspect's, which Hypotrail scores false), not `output_cap`."""
+        reason = live.unusable(completion)
+        if reason == "output_cap" and bound < self._limits.max_output_tokens:
+            return "token_limit"
+        return reason
 
     def answer(self, case: Case, repeat: int) -> Answer | None:
         episode = Episode(case, repeat, self._limits)

@@ -62,6 +62,9 @@ CALL_ERRORS = (OSError, http.client.HTTPException)
 # The stop reasons of a whole answer.
 ANSWERED = ("end_turn", "stop_sequence")
 
+# With a caller's time limit, no attempt starts with less than this many seconds left: it would be cut at once, charged its bound, and may still be billed.
+MIN_ATTEMPT_SECONDS = 1.0
+
 # Patched by the tests, so that no test waits.
 sleep = time.sleep
 
@@ -339,7 +342,7 @@ class Meter:
                 # The call was made and failed; the ceiling refuses the retry.
                 fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started, retry_refused_by=reached.reason)
                 raise RunStopped(reached.reason, f"the retry for {label} is refused: {reached.reason}", fields) from error
-            if time_left is not None and time_left() <= 0:
+            if time_left is not None and time_left() < MIN_ATTEMPT_SECONDS:
                 raise time_up()
             attempts += 1
             self.calls += 1
@@ -361,13 +364,12 @@ class Meter:
                     # No reply: the provider may have processed the request, so its whole bound is spent.
                     charge(input_bound, max_tokens)
                     bounded["any"] = True
-                if time_left is not None and time_left() <= 0:
-                    raise time_up() from error
                 wait = retry_wait(error, attempts)
                 if wait is None:
+                    # A client error, or the last attempt: the run stops, whatever time is left.
                     fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started)
                     raise RunStopped(PROVIDER_ERROR, f"the call for {label} failed: {type(error).__name__}", fields) from error
-                if time_left is not None and wait >= time_left():
+                if time_left is not None and wait + MIN_ATTEMPT_SECONDS > time_left():
                     raise time_up() from error
                 sleep(wait)
             except Exception as unexpected:
