@@ -62,6 +62,9 @@ CALL_ERRORS = (OSError, http.client.HTTPException)
 # The stop reasons of a whole answer.
 ANSWERED = ("end_turn", "stop_sequence")
 
+# With a caller's time limit, no attempt starts with less than this many seconds left: it would be cut at once, charged its bound, and may still be billed.
+MIN_ATTEMPT_SECONDS = 1.0
+
 # Patched by the tests, so that no test waits.
 sleep = time.sleep
 
@@ -118,8 +121,8 @@ def parse_reply(body: bytes) -> Completion:
     return Completion("".join(texts), tokens[0], tokens[1], stop_reason, cache_tokens, tuple(content))
 
 
-def within_deadline(work):
-    """`work()`, run in a worker thread, or `TimeoutError` when it is not done after `DEADLINE_SECONDS`; the abandoned thread ends at its next socket timeout."""
+def within_deadline(work, seconds: float = DEADLINE_SECONDS):
+    """`work()`, run in a worker thread, or `TimeoutError` when it is not done after `seconds`; the abandoned thread ends at its next socket timeout."""
     box = {}
 
     def run():
@@ -130,9 +133,9 @@ def within_deadline(work):
 
     worker = threading.Thread(target=run, daemon=True)
     worker.start()
-    worker.join(DEADLINE_SECONDS)
+    worker.join(seconds)
     if worker.is_alive():
-        raise TimeoutError(f"the attempt took more than {DEADLINE_SECONDS} seconds")
+        raise TimeoutError(f"the attempt took more than {seconds:g} seconds")
     if "error" in box:
         raise box["error"]
     return box["value"]
@@ -144,7 +147,8 @@ class AnthropicClient:
     def __init__(self, key: str):
         self._key = key
 
-    def send(self, body: dict) -> Completion:
+    def send(self, body: dict, seconds: float = DEADLINE_SECONDS) -> Completion:
+        """One attempt, done within `seconds` (at most `DEADLINE_SECONDS`) or `TimeoutError`."""
         request = urllib.request.Request(
             MESSAGES_URL,
             data=json.dumps(body).encode("utf-8"),
@@ -156,7 +160,7 @@ class AnthropicClient:
             with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
                 return response.read()
 
-        return parse_reply(within_deadline(attempt))
+        return parse_reply(within_deadline(attempt, min(seconds, DEADLINE_SECONDS)))
 
     def complete(self, model: str, prompt: str, max_tokens: int) -> Completion:
         return self.send({"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]})
@@ -250,6 +254,14 @@ def describe(error: BaseException) -> dict:
     return described
 
 
+class TimeUp(Exception):
+    """The caller's time ran out during a call: before an attempt, in one, or before a retry it would have waited for. What the call's attempts charged the ceiling is kept; `tokens_known` is False when an attempt was charged its bound."""
+
+    def __init__(self, attempts: int, charged_tokens: int, charged_usd: float, tokens_known: bool):
+        super().__init__("the time limit was reached during the call")
+        self.attempts, self.charged_tokens, self.charged_usd, self.tokens_known = attempts, charged_tokens, charged_usd, tokens_known
+
+
 @dataclass(frozen=True)
 class Call:
     """A call that got a reply: the reply, the attempts it took, the last attempt's latency, and what every attempt spent."""
@@ -301,13 +313,19 @@ class Meter:
             "metadata": {"reason": reason, **describe(error), "attempts": attempts, "charged_tokens": spent["charged_tokens"], "charged_usd": spent["charged_usd"], "elapsed_seconds": monotonic() - started} | metadata,
         }
 
-    def attempt(self, send, input_bound: int, label: str, most: int = MAX_OUTPUT_TOKENS) -> Call:
+    def attempt(self, send, input_bound: int, label: str, most: int = MAX_OUTPUT_TOKENS, time_left=None) -> Call:
         """`send(max_tokens)` until it replies, at most `MAX_ATTEMPTS` times, each attempt within the ceiling.
+
+        With `time_left` (a function giving the caller's seconds left), no attempt starts and no retry is waited for once they are spent: `TimeUp` is raised instead. `send` is then expected to bound each attempt by `time_left()` itself.
 
         A call that keeps failing, fails with a client error, asks for too long a wait, or replies with a body that is not the API's raises `RunStopped` with a `failed` line; so does a retry the ceiling refuses, with the ceiling's reason. The ceiling refusing the first attempt raises `CeilingReached`, with no line: the call was not made."""
         started = monotonic()
         attempts = 0
         spent = {"charged_tokens": 0, "charged_usd": 0.0}
+        bounded = {"any": False}
+
+        def time_up() -> TimeUp:
+            return TimeUp(attempts, spent["charged_tokens"], spent["charged_usd"], not bounded["any"])
 
         def charge(*tokens) -> tuple[int, float]:
             charged = self.charge(*tokens)
@@ -324,6 +342,8 @@ class Meter:
                 # The call was made and failed; the ceiling refuses the retry.
                 fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started, retry_refused_by=reached.reason)
                 raise RunStopped(reached.reason, f"the retry for {label} is refused: {reached.reason}", fields) from error
+            if time_left is not None and time_left() < MIN_ATTEMPT_SECONDS:
+                raise time_up()
             attempts += 1
             self.calls += 1
             sent = monotonic()
@@ -343,10 +363,14 @@ class Meter:
                 if not isinstance(error, urllib.error.HTTPError) and not never_sent(error):
                     # No reply: the provider may have processed the request, so its whole bound is spent.
                     charge(input_bound, max_tokens)
+                    bounded["any"] = True
                 wait = retry_wait(error, attempts)
                 if wait is None:
+                    # A client error, or the last attempt: the run stops, whatever time is left.
                     fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started)
                     raise RunStopped(PROVIDER_ERROR, f"the call for {label} failed: {type(error).__name__}", fields) from error
+                if time_left is not None and wait + MIN_ATTEMPT_SECONDS > time_left():
+                    raise time_up() from error
                 sleep(wait)
             except Exception as unexpected:
                 # Anything else the client raised (a header it cannot encode, a bug): not retried, and its bound is spent, since the request may have gone out.
