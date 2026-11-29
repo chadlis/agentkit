@@ -35,7 +35,7 @@ def test_an_inspect_run_export_is_imported_with_its_traces_and_assessed_by_hypot
     produced = [line for line in lines if line["observation_status"] == "produced"]
     assert len(lines) == 30 and len(produced) == 15
     assert all(line["producer"] == {"tool_use": PRODUCER} for line in produced)
-    assert all(step["result"]["error"] is None for line in produced for step in line["trace"] if step["kind"] == "tool_result" and "error" in step["result"])
+    assert all(step["result"]["error"] is None for line in produced for step in line["trace"] if step["kind"] == "tool_result" and isinstance(step["result"], dict) and "error" in step["result"])
     # The native logs stay beside the ledger, one per Episode run.
     assert len(list((work / "ledger" / "inspect").glob("*.eval"))) == 15
 

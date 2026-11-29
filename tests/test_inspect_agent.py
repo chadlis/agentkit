@@ -54,6 +54,8 @@ def test_ci_runs_the_standard_library_path_without_inspect_and_e2e_runs_inspect_
 def test_inspect_tools_without_inspect_installed_is_refused_before_anything_is_recorded(workload, tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "inspect_ai", None)
     monkeypatch.delitem(sys.modules, "agentkit.adapters.inspect_agent", raising=False)
+    # An earlier import also left it as an attribute of the package, which `from agentkit.adapters import inspect_agent` would return.
+    monkeypatch.delattr("agentkit.adapters.inspect_agent", raising=False)
     script = write_script(tmp_path / "script.jsonl", [C1_SCRIPT])
     assert (inspect_run(workload, script), read_records()) == (2, [])
 
@@ -67,14 +69,23 @@ def test_the_inspect_extra_is_the_version_hypotrail_pins_resolved_as_hypotrails_
         pytest.skip(message)
     hypotrail_agent = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["optional-dependencies"]["agent"]
     assert f"inspect-ai=={INSPECT_VERSION}" in hypotrail_agent
-    theirs = {package["name"]: package["version"] for package in tomllib.loads(lock.read_text(encoding="utf-8"))["package"]}
+    their_packages = tomllib.loads(lock.read_text(encoding="utf-8"))["package"]
+    theirs = {package["name"]: package["version"] for package in their_packages}
+    assert len(theirs) == len(their_packages), "Hypotrail's lock holds two versions of one package"
     ours = {package["name"]: package for package in tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))["package"]}
-    closure, pending = set(), ["inspect-ai"]
+    # The closure follows each dependency's extras too (textual needs markdown-it-py[linkify]).
+    closure, seen, pending = set(), set(), [("inspect-ai", ())]
     while pending:
-        name = pending.pop()
-        if name not in closure:
-            closure.add(name)
-            pending.extend(dependency["name"] for dependency in ours[name].get("dependencies", []))
+        name, extras = pending.pop()
+        if (name, extras) in seen:
+            continue
+        seen.add((name, extras))
+        closure.add(name)
+        dependencies = list(ours[name].get("dependencies", []))
+        for extra in extras:
+            dependencies += ours[name].get("optional-dependencies", {}).get(extra, [])
+        pending.extend((dependency["name"], tuple(sorted(dependency.get("extra", [])))) for dependency in dependencies)
+    assert "linkify-it-py" in closure
     drift = {name: (ours[name]["version"], theirs.get(name)) for name in closure if ours[name]["version"] != theirs.get(name)}
     assert drift == {}
 
@@ -154,6 +165,18 @@ def test_an_episode_inspect_stops_is_a_failed_line_with_the_reason_hypotrail_pro
     if reason == "turn_limit":
         assert lines[0]["metadata"]["limit"] == {"type": "turn", "limit": 6}
         assert sum(step["kind"] == "model_turn" for step in lines[0]["trace"]) == 6
+
+
+@pytest.mark.parametrize(("final", "stop_reason", "answer"), [
+    pytest.param({"text": "I will not answer that.", "stop_reason": "refusal"}, "content_filter", "I will not answer that.", id="refusal"),
+    pytest.param({"text": "  "}, "stop", "  ", id="empty"),
+])
+def test_a_final_turn_hypotrails_projection_keeps_is_produced_where_the_kits_loop_fails_it(workload, tmp_path, final, stop_reason, answer):
+    need_inspect()
+    script = write_script(tmp_path / "script.jsonl", [{"case_id": "C1", "repeat": 0, "turns": [query("SELECT 1"), final]}])
+    assert inspect_run(workload, script) == 0
+    first = exported(read_records()[0]["run_id"], tmp_path / "out")[0]
+    assert (first["observation_status"], first["raw_answer"], first["trace"][-2]["stop_reason"]) == ("produced", answer, stop_reason)
 
 
 def test_the_time_limit_is_inspects_and_stops_a_slow_tool(workload, tmp_path, monkeypatch):

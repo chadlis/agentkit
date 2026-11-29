@@ -38,6 +38,7 @@ constraints = [
     { name = "jsonref", specifier = "==1.1.0" },
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "jsonschema-specifications", specifier = "==2025.9.1" },
+    { name = "linkify-it-py", specifier = "==2.2.0" },
     { name = "markdown-it-py", specifier = "==4.2.0" },
     { name = "mdit-py-plugins", specifier = "==0.6.1" },
     { name = "mdurl", specifier = "==0.1.2" },
