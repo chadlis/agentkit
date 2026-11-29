@@ -79,12 +79,13 @@ uv sync --locked
 uv run --locked pytest
 ```
 
-The tests that need the twin are skipped without a Hypotrail checkout. To run them, as `e2e.yml` does:
+The `inspect-tools` adapter needs the optional extra, `uv sync --locked --extra inspect` (Inspect, at the version Hypotrail pins); without it its tests are skipped. The tests that need the twin are skipped without a Hypotrail checkout. To run them, as `e2e.yml` does:
 
 ```
 git clone https://github.com/chadlis/hypotrail && git -C hypotrail checkout "$(cat hypotrail.pin)"
+uv sync --locked --extra inspect
 uv pip install ./hypotrail
-HYPOTRAIL_CHECKOUT=hypotrail AGENTKIT_REQUIRE_TWIN=1 uv run --locked --no-sync pytest
+HYPOTRAIL_CHECKOUT=hypotrail AGENTKIT_REQUIRE_TWIN=1 AGENTKIT_REQUIRE_INSPECT=1 uv run --locked --no-sync pytest
 ```
 
 ## License
