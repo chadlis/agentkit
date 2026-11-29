@@ -32,7 +32,8 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
-      - run: uv sync --locked
+      # With the optional inspect extra: the inspect-tools adapter runs Inspect's loop offline here.
+      - run: uv sync --locked --extra inspect
       - run: uv pip install ./hypotrail
       # Offline: no secret is passed, so no live model call can run here (AGENTS.md).
       # The whole suite runs, and a test that needs the twin fails instead of skipping.
@@ -40,3 +41,4 @@ jobs:
         env:
           HYPOTRAIL_CHECKOUT: hypotrail
           AGENTKIT_REQUIRE_TWIN: "1"
+          AGENTKIT_REQUIRE_INSPECT: "1"
