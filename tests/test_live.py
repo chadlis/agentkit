@@ -93,8 +93,8 @@ def test_a_live_run_without_a_price_for_its_model_is_refused_before_any_call(fiv
     assert (live_run(five_cases, "--live"), len(fake_client), read_records()) == (2, 0, [])
 
 
-def test_a_live_run_under_the_versioned_zero_ceiling_exits_8_with_a_refused_record_and_no_call(five_cases, fake_client, monkeypatch):
-    write_budget(prices={MODEL: PRICE})
+def test_a_live_run_under_a_zero_ceiling_exits_8_with_a_refused_record_and_no_call(five_cases, fake_client, monkeypatch):
+    write_budget(live={"calls": 0, "tokens": 0, "usd": 0}, prices={MODEL: PRICE})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
     assert (live_run(five_cases, "--live"), len(fake_client)) == (8, 0)
     assert [(record["status"], record["reason"]) for record in read_records()] == [("refused", "live")]

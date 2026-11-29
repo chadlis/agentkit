@@ -251,8 +251,8 @@ def test_the_live_tool_agent_without_the_live_flag_or_a_key_or_a_price_is_refuse
     assert (fake.bodies, read_records()) == ([], [])
 
 
-def test_the_live_tool_agent_under_the_versioned_zero_ceiling_makes_no_call(workload, fake):
-    write_budget(prices={MODEL: PRICE})
+def test_the_live_tool_agent_under_a_zero_ceiling_makes_no_call(workload, fake):
+    write_budget(live={"calls": 0, "tokens": 0, "usd": 0}, prices={MODEL: PRICE})
     assert live_run(workload, "--live") == 8
     assert fake.bodies == [] and [(r["status"], r["reason"]) for r in read_records()] == [("refused", "live")]
 
