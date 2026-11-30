@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chadlis/agentkit/contracts/agent-call-1/response.schema.json",
+  "title": "agent-call/1: what an external assistant answers for one (Case, Repeat)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["observation_status"],
+  "properties": {
+    "schema_version": {"const": "agent-call/1"},
+    "case_id": {"type": "string", "minLength": 1},
+    "repeat": {"type": "integer", "minimum": 0},
+    "observation_status": {"enum": ["produced", "failed"]},
+    "raw_answer": {"type": "string"},
+    "failure_reason": {"type": "string", "minLength": 1},
+    "trace": {"type": "array", "items": {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "minLength": 1}}}},
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calls", "input_tokens", "output_tokens"],
+      "properties": {
+        "calls": {"type": ["integer", "null"], "minimum": 0},
+        "input_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "output_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "cost": {"type": ["number", "null"], "minimum": 0}
+      }
+    },
+    "settings": {
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
+    }
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"observation_status": {"const": "produced"}}},
+      "then": {"required": ["raw_answer"], "not": {"required": ["failure_reason"]}}
+    },
+    {
+      "if": {"properties": {"observation_status": {"const": "failed"}}},
+      "then": {"required": ["failure_reason"], "not": {"required": ["raw_answer"]}}
+    }
+  ]
+}

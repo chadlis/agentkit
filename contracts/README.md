@@ -9,6 +9,7 @@ The file formats between this kit, chadlis/mlkit and chadlis/hypotrail (D-172 on
 | `kit-aggregate-1/` | `kit-aggregate/1`: the evaluator job's report | chadlis/agentkit | owner |
 | `agent-evaluation-review-1/` | `agent-evaluation-review/1`: the receipt of the evaluator job's proxy Decision | chadlis/agentkit | owner |
 | `kit-status-1/` | `kit-status/1`: the details of a successful `status --json` response | chadlis/agentkit | owner |
+| `agent-call-1/` | `agent-call/1`: the request the external adapter sends a team's assistant and the reply it reads | chadlis/agentkit | owner |
 
 **`contracts.lock.json`.** One entry per copied directory: `name`, `version`, `owner`, `owner_commit` (the owner's commit the copy was taken from) and `sha256`. The digest is the sha256 of the lines `<sha256 of the file>  <path in the directory>`, one per file, sorted by path, each ending in a newline: what `sha256sum` prints for the sorted file list. A test recomputes it, so a copy edited here fails.
 

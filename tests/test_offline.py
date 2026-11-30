@@ -1,4 +1,4 @@
-"""No test reaches the network, and CI hands the tests no secret (AGENTS.md: "None runs in CI or in a test")."""
+"""No test reaches the network, and CI hands the tests no secret (AGENTS.md: "None runs in CI or in a test"). The loopback address 127.0.0.1 is not the network: the external adapter's http tests serve their fake assistant there."""
 
 import os
 import re
@@ -11,7 +11,7 @@ from conftest import CHECKOUT
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 INNER = "AGENTKIT_SOCKETS_BLOCKED"
-# Put first on the PYTHONPATH of the inner suite: every network socket call is logged, then refused.
+# Put first on the PYTHONPATH of the inner suite: every network socket call is logged, then refused. The one exception is 127.0.0.1, given as that address: the external adapter's http form is tested against a server on the loopback interface (`tests/test_external_adapter.py`); its calls are logged apart.
 BLOCK_SOCKETS = '''
 import os, socket, sys
 
@@ -20,9 +20,18 @@ with open(os.environ["AGENTKIT_SOCKET_HOOK"], "a", encoding="utf-8") as loaded:
     loaded.write(f"{os.getpid()}\\n")
 
 
+def _loopback(event, args):
+    """A call to 127.0.0.1, spelled as that address: the local server of the external adapter's http tests, which never leaves the machine."""
+    host = args[0] if event == "socket.getaddrinfo" else (args[1][0] if isinstance(args[1], tuple) and args[1] else None)
+    return host in ("127.0.0.1", b"127.0.0.1")
+
+
 def _hook(event, args):
     network = event == "socket.getaddrinfo" or (event == "socket.connect" and args[0].family in (socket.AF_INET, socket.AF_INET6))
-    if network:
+    if network and _loopback(event, args):
+        with open(_log + ".loopback", "a", encoding="utf-8") as log:
+            log.write(f"{event} {args[1:]!r}\\n")
+    elif network:
         with open(_log, "a", encoding="utf-8") as log:
             log.write(f"{event} {args[1:]!r}\\n")
         raise OSError(f"agentkit tests block the network: {event}")
@@ -48,6 +57,9 @@ def test_the_whole_suite_runs_with_every_socket_blocked_and_attempts_no_network_
     attempts = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
     assert attempts == []
     assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    # The http tests ran under the block, against the loopback server only.
+    loopback = Path(str(log) + ".loopback")
+    assert loopback.is_file() and all("127.0.0.1" in line for line in loopback.read_text(encoding="utf-8").splitlines())
 
 
 def test_the_ci_workflow_passes_no_secret():

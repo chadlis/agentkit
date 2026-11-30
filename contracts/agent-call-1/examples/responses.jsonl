@@ -1,0 +1,3 @@
+{"schema_version": "agent-call/1", "case_id": "D01", "repeat": 0, "observation_status": "produced", "raw_answer": "Invoice 98 was placed by customer 12.", "trace": [{"kind": "tool_call", "tool": "resolve_identifier", "arguments": {"text": "invoice 98"}}, {"kind": "tool_result", "tool": "resolve_identifier", "result": {"invoice_id": 98}}], "usage": {"calls": 2, "input_tokens": 812, "output_tokens": 64, "cost": 0.0011}, "settings": {"model": "team-model-a", "temperature": 0}}
+{"observation_status": "failed", "failure_reason": "gateway_unavailable", "usage": {"calls": 1, "input_tokens": null, "output_tokens": null}}
+{"observation_status": "produced", "raw_answer": "There were 6 invoices in January 2010."}

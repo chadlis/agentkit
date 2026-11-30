@@ -64,9 +64,20 @@ def run(workload_dir: Path, partition: str, adapter, ledger_dir: Path = ledger.L
     An adapter that raises `RunStopped` (the live ceiling or an unpriced cap, a provider error) stops the run, which is closed `failed` with its reason, and fires no stop rule.
     A `failed` answer without `metadata.reason` closes the run `failed` without a reason, which is never exported, and raises `WorkloadError`.
     A completed run that fires a rule of `stops.json` writes its stop file, and its record names the stop.
-    Every Case is run `repeats` times, repeat 0 to `repeats` - 1; fewer than 1 is invalid input, refused before anything is recorded."""
+    Every Case is run `repeats` times, repeat 0 to `repeats` - 1; fewer than 1 is invalid input, refused before anything is recorded.
+    An adapter with a `close` is closed when the run ends, however it ends."""
     if type(repeats) is not int or repeats < 1:
         raise WorkloadError(f"repeats must be an integer of at least 1, not {repeats!r}")
+    try:
+        return _run(workload_dir, partition, adapter, ledger_dir, budget_file, repeats)
+    finally:
+        # An adapter that holds something for the run (the external adapter's process) releases it, whatever ended the run.
+        close = getattr(adapter, "close", None)
+        if close is not None:
+            close()
+
+
+def _run(workload_dir: Path, partition: str, adapter, ledger_dir: Path, budget_file: Path, repeats: int) -> str:
     refuse_held_out(partition, adapter.name, adapter.settings, ledger_dir)
     limits, rules, records = admit(partition, adapter, ledger_dir, budget_file)
     pairs = [(case, repeat) for case in read_cases(workload_dir, partition) for repeat in range(repeats)]

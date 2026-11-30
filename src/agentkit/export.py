@@ -5,10 +5,10 @@ from collections import Counter
 from pathlib import Path
 
 from agentkit import ledger
-from agentkit.adapters import agent, live, scripted
+from agentkit.adapters import agent, external, live, scripted
 
 # The `origin` of a line, by the adapter that produced it.
-ORIGINS = {scripted.NAME: scripted.ORIGIN, live.NAME: live.ORIGIN, **agent.ORIGINS}
+ORIGINS = {scripted.NAME: scripted.ORIGIN, live.NAME: live.ORIGIN, external.NAME: external.ORIGIN, **agent.ORIGINS}
 # The reason of a pair the adapter returned no answer for, such as one its scripted fixture does not hold.
 NO_ANSWER = "no_answer"
 USAGE_MEASURES = ("tokens", "latency_seconds", "cost_usd")

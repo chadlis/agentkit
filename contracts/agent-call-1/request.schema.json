@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/chadlis/agentkit/contracts/agent-call-1/request.schema.json",
+  "title": "agent-call/1: what agentkit sends an external assistant for one (Case, Repeat)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "case_id", "repeat", "question", "history", "settings"],
+  "properties": {
+    "schema_version": {"const": "agent-call/1"},
+    "case_id": {"type": "string", "minLength": 1},
+    "repeat": {"type": "integer", "minimum": 0},
+    "question": {"type": "string"},
+    "history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["role", "text"],
+        "properties": {
+          "role": {"enum": ["user", "assistant"]},
+          "text": {"type": "string"}
+        }
+      }
+    },
+    "configuration": {"type": "string", "minLength": 1},
+    "system_text": {"type": "string"},
+    "settings": {
+      "type": "object",
+      "propertyNames": {"minLength": 1},
+      "additionalProperties": {"type": ["string", "number", "boolean", "null"]}
+    }
+  },
+  "dependentRequired": {
+    "configuration": ["system_text"],
+    "system_text": ["configuration"]
+  }
+}
