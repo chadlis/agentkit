@@ -1,6 +1,6 @@
 """The kit's named decision rules, each applied by a `PROXY` decision that names it.
 
-`keep-higher-dev-score@1` chooses between two dev Configurations. `held-out-share-at-least@1` gives the evaluator job's verdict on one held-out reading, as a proxy Decision in the job's Hypotrail Study (chadlis/agentkit#26): its aggregate and threshold are the committed `acceptance.json`, fixed before the first reading."""
+`keep-higher-dev-score@1` chooses between two dev Configurations. `held-out-share-at-least@1` gives the evaluator job's verdict on one held-out reading, as a proxy Decision in the job's Hypotrail Study (chadlis/agentkit#26): its aggregate and threshold are the committed `acceptance.json`, fixed before the first reading. The local mode applies the same rule, read from `acceptance.json` of its working directory."""
 
 import hashlib
 import json
@@ -70,3 +70,8 @@ def proxy_source(repository: str, permit, job_run: str) -> str:
         f"kit:{repository}@{permit.reservation_commit}:reservations.jsonl#{job_run};"
         f"configuration_digest={permit.configuration_digest};acceptance={permit.acceptance.rule}:{permit.acceptance.digest}"
     )
+
+
+def local_proxy_source(repository: str, kit_commit: str, reading_id: str, configuration_digest: str, acceptance: Acceptance) -> str:
+    """The `source` of a local reading's proxy Decision: the line of `reservations.local.jsonl` that admitted it, the kit's commit, the Configuration it reserved and the acceptance rule in force."""
+    return f"{reading_id};kit={repository}@{kit_commit};configuration_digest={configuration_digest};acceptance={acceptance.rule}:{acceptance.digest}"

@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from agentkit import budget, conductor, decisions, evaluator_job, harness, ledger, markers, readings, stops
+from agentkit import budget, conductor, decisions, evaluator_job, evaluator_local, harness, ledger, markers, readings, stops
 from agentkit.adapters import agent, live
 from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import DEV, WorkloadError
@@ -75,11 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
     conduct.add_argument("--configurations", required=True, metavar="A,B", help="the scripted fixtures to try, in order; the first is the Control")
     conduct.add_argument("--adapter", choices=["scripted", "live"], default="scripted", help="scripted only: the conductor makes no live call, and live is refused with exit 2")
     conduct.set_defaults(handler=_conduct)
-    evaluate = commands.add_parser("evaluate", help="the evaluator job's held-out reading of one frozen Configuration; it records its verdict as a proxy Decision in its Hypotrail Study, publishes an aggregate report and its review receipt only, and is refused with exit 9 outside a job of evaluator.yml")
+    evaluate = commands.add_parser("evaluate", help="the evaluator job's held-out reading of one frozen Configuration; it records its verdict as a proxy Decision in its Hypotrail Study, publishes an aggregate report and its review receipt only, and is refused with exit 9 outside a job of evaluator.yml, unless --local: the local mode for a confidential held-out set, a guard in code and not a wall")
     evaluate.add_argument("--workload-dir", required=True, type=Path, metavar="DIR", help="the Workload directory of a Hypotrail checkout (for example hypotrail/examples/chinook_prose)")
     evaluate.add_argument("--candidate", required=True, metavar="NAME", help="the frozen Configuration to read: the scripted fixture fixtures/answers-NAME.jsonl of the Workload")
     evaluate.add_argument("--out", required=True, type=Path, metavar="OUT", help="an empty or new directory for the published files, aggregate.json and aggregate.md")
     evaluate.add_argument("--reservations-checkout", type=Path, metavar="DIR", help="the current Agentkit main checkout used to verify the job's reservation")
+    evaluate.add_argument("--local", action="store_true", help="the local mode, for a confidential held-out set that cannot go through GitHub Actions: a guard in code, not a wall. --workload-dir is the held-out folder, outside the repository; it needs --work-dir and --reservations-dir, and publishes aggregate.json, review.json and reading.jsonl only")
+    evaluate.add_argument("--work-dir", type=Path, metavar="DIR", help="--local only: the held-out working folder, outside the repository, where the pairs live during the reading, in a temporary directory deleted when it ends")
+    evaluate.add_argument("--reservations-dir", type=Path, metavar="DIR", help="--local only: the folder the team chose for reservations.local.jsonl, the append-only local reservations")
     evaluate.set_defaults(handler=_evaluate)
     verify = commands.add_parser("verify-reservation", help="the evaluator workflow checks its reservation before retrieving the Workload")
     verify.add_argument("--candidate", required=True, metavar="NAME", help="the Candidate named by the reservation")
@@ -308,8 +311,18 @@ def _verify_reservation(args: argparse.Namespace) -> int:
 
 
 def _evaluate(args: argparse.Namespace) -> int:
+    if args.local:
+        if args.work_dir is None or args.reservations_dir is None or args.reservations_checkout is not None:
+            print("invalid input: --local needs --work-dir and --reservations-dir, and takes no --reservations-checkout", file=sys.stderr)
+            return EXIT_INVALID_INPUT
+    elif args.work_dir is not None or args.reservations_dir is not None:
+        print("invalid input: --work-dir and --reservations-dir are for --local", file=sys.stderr)
+        return EXIT_INVALID_INPUT
     try:
-        aggregate = evaluator_job.read(args.workload_dir, args.candidate, args.out, args.reservations_checkout)
+        if args.local:
+            aggregate = evaluator_local.read(args.workload_dir, args.candidate, args.out, args.work_dir, args.reservations_dir)
+        else:
+            aggregate = evaluator_job.read(args.workload_dir, args.candidate, args.out, args.reservations_checkout)
     except HeldOutRefused as error:
         print(f"refused: {error}", file=sys.stderr)
         return EXIT_HELD_OUT_REFUSED
@@ -326,7 +339,8 @@ def _evaluate(args: argparse.Namespace) -> int:
         print(f"the reading failed and is spent. Its record is {args.out / readings.LINE_FILE}: {error}", file=sys.stderr)
         return EXIT_RUN_FAILED
     reading = aggregate["reading"]
-    print(f"Held-out reading {reading['number']} of {reading['allowed']} of {args.candidate}: {aggregate['counts']['units']} pairs. Published {', '.join((*evaluator_job.PUBLISHED, readings.LINE_FILE))} to {args.out}")
+    published = evaluator_local.PUBLISHED if args.local else evaluator_job.PUBLISHED
+    print(f"Held-out reading {reading['number']} of {reading['allowed']} of {args.candidate}: {aggregate['counts']['units']} pairs. Published {', '.join((*published, readings.LINE_FILE))} to {args.out}")
     return 0
 
 

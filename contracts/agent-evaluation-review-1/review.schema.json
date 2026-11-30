@@ -64,7 +64,7 @@
     },
     "source": {
       "type": "string",
-      "pattern": "^kit:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}:reservations\\.jsonl#https://\\S+;configuration_digest=[0-9a-f]{64};acceptance=held-out-share-at-least@1:[0-9a-f]{64}$"
+      "pattern": "^(kit:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}:reservations\\.jsonl#https://\\S+|local:reservations\\.local\\.jsonl#[1-9][0-9]*@[0-9a-f]{64};kit=[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40});configuration_digest=[0-9a-f]{64};acceptance=held-out-share-at-least@1:[0-9a-f]{64}$"
     }
   }
 }

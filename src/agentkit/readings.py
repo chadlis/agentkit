@@ -14,6 +14,8 @@ STATUSES = ("completed", "failed")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 JOB_RUN = re.compile(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]*")
+# A local reading (`agentkit evaluate --local`) is named by its line of `reservations.local.jsonl`: its number and SHA-256.
+LOCAL_RUN = re.compile(r"local:reservations\.local\.jsonl#[1-9][0-9]*@[0-9a-f]{64}")
 
 
 class RecordError(ValueError):
@@ -32,7 +34,7 @@ def _well_formed(item) -> bool:
         and CONFIGURATION.fullmatch(item["candidate"]) is not None
         and DIGEST.fullmatch(item["configuration_digest"]) is not None
         and COMMIT.fullmatch(item["job_commit"]) is not None
-        and JOB_RUN.fullmatch(item["job_run"]) is not None
+        and (JOB_RUN.fullmatch(item["job_run"]) is not None or LOCAL_RUN.fullmatch(item["job_run"]) is not None)
         and item["status"] in STATUSES
     )
 
