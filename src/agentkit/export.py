@@ -4,7 +4,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from agentkit import ledger
+from agentkit import ledger, trace
 from agentkit.adapters import agent, external, live, scripted
 
 # The `origin` of a line, by the adapter that produced it.
@@ -33,6 +33,9 @@ def export(run_id: str, out: Path, ledger_dir: Path = ledger.LEDGER_DIR) -> Coun
             line |= fields
             if isinstance(line.get("usage"), dict):
                 line["usage"] = with_unknown_measures(line["usage"])
+            if isinstance(line.get("trace"), list):
+                # A generic entry (`tool-trace/1`) as Hypotrail's `tool_call` and `tool_result` steps; a step with a kind as it is.
+                line["trace"] = trace.to_steps(line["trace"])
         elif (case_id, repeat) not in answers and record.get("reason") is not None:
             line |= {"observation_status": "missing", "metadata": {"reason": record["reason"]}}
         else:

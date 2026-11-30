@@ -5,6 +5,8 @@
 {"case": "failed-with-answer", "why": "a failed reply holds no raw_answer", "document": {"observation_status": "failed", "failure_reason": "x", "raw_answer": "A"}}
 {"case": "negative-tokens", "why": "a token count is a non-negative integer or null", "document": {"observation_status": "produced", "raw_answer": "A", "usage": {"calls": 1, "input_tokens": -1, "output_tokens": 0}}}
 {"case": "usage-without-calls", "why": "usage names its calls, input_tokens and output_tokens, null when unknown", "document": {"observation_status": "produced", "raw_answer": "A", "usage": {"input_tokens": 1, "output_tokens": 1}}}
-{"case": "trace-step-without-kind", "why": "each trace step is an object with a kind, as agent-answers/1 requires (PR 5 formalises the steps)", "document": {"observation_status": "produced", "raw_answer": "A", "trace": [{"tool": "search"}]}}
+{"case": "trace-hypotrail-step", "why": "the trace holds tool-trace/1 entries, one per tool call; a Hypotrail step with a kind is refused (the export maps entries to steps)", "document": {"observation_status": "produced", "raw_answer": "A", "trace": [{"kind": "tool_call", "tool": "search", "arguments": {"case_id": "D01"}}]}}
+{"case": "trace-entry-without-status", "why": "each entry has a status, ok or error", "document": {"observation_status": "produced", "raw_answer": "A", "trace": [{"step": 1, "tool": "search", "arguments": {}, "duration_ms": 1.0, "result": []}]}}
+{"case": "trace-not-a-list", "why": "trace is a list of entries", "document": {"observation_status": "produced", "raw_answer": "A", "trace": {"step": 1}}}
 {"case": "nested-settings", "why": "settings is a flat object", "document": {"observation_status": "produced", "raw_answer": "A", "settings": {"model": {"id": "m"}}}}
 {"case": "unknown-key", "why": "any other key is refused", "document": {"observation_status": "produced", "raw_answer": "A", "outcome": "answered"}}

@@ -61,3 +61,60 @@ def test_an_external_export_is_imported_and_assessed_by_hypotrail_and_no_request
         "hypotrail-assess",
     ))
     assert assessed["assessment"]["assessment_id"]
+
+
+def test_an_export_with_generic_traces_is_imported_by_hypotrail_with_its_traces_kept_and_assessed(workload_dir, tmp_path):
+    """Generic traces (`tool-trace/1`) end to end: tools that are not SQL, an entry cut at the entry limit, and the hash mode, each exported as Hypotrail's steps that the pinned Hypotrail imports, keeps and assesses."""
+    hypotrail = hypotrail_command()
+    examples = str(workload_dir.parent)
+    references = workload_dir / json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))["references"]
+    work = kit_clone(tmp_path)
+    limits = json.loads((work / "budget.json").read_text(encoding="utf-8"))
+    limits["unpriced"] = {"external": {"reason": "the fake assistant of the end-to-end test", "max_calls": 80}}
+    (work / "budget.json").write_text(json.dumps(limits), encoding="utf-8")
+    plan = tmp_path / "plan.json"
+    plan.write_text(json.dumps({"log": str(tmp_path / "requests.jsonl"), "behaviours": {"D01": "big"}}), encoding="utf-8")
+    commands = Commands(tmp_path, references, cwd=work)
+    study = str(tmp_path / "study")
+    init = json_out(commands.run([*hypotrail, "init", "--workload", "chinook_prose", "--study", study, "--examples-dir", examples, "--json"], "hypotrail-init"))
+
+    for mode, options in (("cut", ("--trace-entry-bytes", "2048")), ("hash", ("--trace-results", "hash"))):
+        out = tmp_path / f"export-{mode}"
+        exported = commands.run(
+            [*agentkit_command(), "export", "--workload-dir", str(workload_dir), "--set", "dev", "--adapter", "external",
+             "--command", f"{sys.executable} {FAKE} {plan}", *options, "--out", str(out)],
+            f"agentkit-export-{mode}",
+        )
+        assert exported.returncode == 0, exported.stdout + exported.stderr
+        lines = [json.loads(text) for text in (out / "answers.jsonl").read_text(encoding="utf-8").splitlines()]
+        first = next(line for line in lines if line["case_id"] == "D01")
+        results = [step for step in first["trace"] if step["kind"] == "tool_result"]
+        assert [step["tool"] for step in results] == ["plan", "resolve_identifier", "search"]
+        if mode == "cut":
+            assert results[2]["truncated"] == ["result"] and isinstance(results[2]["result"], str)
+        else:
+            assert all(step["result"] is None and "result_sha256" in step for step in results)
+            assert "confidential-" not in (out / "answers.jsonl").read_text(encoding="utf-8")
+
+        request_id = f"import-generic-{mode}"
+        imported = commands.run(
+            [*hypotrail, "import", "agent", "--study", study, "--source", str(out / "answers.jsonl"), "--population", str(out / "population.json"),
+             "--request-id", request_id, "--examples-dir", examples],
+            f"hypotrail-import-{mode}",
+        )
+        assert imported.returncode == 0, imported.stdout + imported.stderr
+        assert "30 Episodes produced, 0 failed, 0 missing" in imported.stdout, imported.stdout
+        observation_set = imported.stdout.rsplit("Observation set ", 1)[1].strip()
+
+        status = json_out(commands.run([*hypotrail, "status", "--study", study, "--json"], f"hypotrail-status-{mode}"))
+        attempt = next(item for item in status["attempts"] if item["request_id"] == request_id)
+        normalized = [json.loads(text) for path in sorted((Path(study) / "attempts" / attempt["attempt_id"]).rglob("*.jsonl")) for text in path.read_text(encoding="utf-8").splitlines() if text.strip()]
+        traces = {entry["case_id"]: entry["trace"] for entry in normalized if isinstance(entry, dict) and entry.get("trace")}
+        assert traces["D01"] == first["trace"]
+
+        assessed = json_out(commands.run(
+            [*hypotrail, "assess", "--study", study, "--observations", observation_set, "--scorer", "text_facts_v1",
+             "--references", init["references_id"], "--examples-dir", examples, "--json"],
+            f"hypotrail-assess-{mode}",
+        ))
+        assert assessed["assessment"]["assessment_id"]

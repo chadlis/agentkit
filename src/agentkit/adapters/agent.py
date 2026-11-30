@@ -1,6 +1,6 @@
 """The tool-using agent (`docs/design.md`, section 5, "The tool-using agent"): a model answers each Case in a loop of turns, with the read-only SQL tools of `sql_tool` on the Workload's database, bounded by its Episode limits and, live, by the live ceiling.
 
-Two adapters share the loop. `scripted-tools` plays the model turns an authored script holds for a Case, with no model: its tool calls run for real on the database. `live-tools` asks an Anthropic model, opt-in, as the `live` adapter does, through the same `live.Meter` (timeouts, retries, the ceiling over every attempt). Each answer records every model turn, tool call and tool result in `trace`, written by this loop in the step vocabulary of Hypotrail's projection of an Inspect log (`src/hypotrail/agentic/projection.py`), so that `import agent` keeps them. No step comes from Inspect: the trace is the kit's own record, and its `producer.tool_use` says so.
+Two adapters share the loop. `scripted-tools` plays the model turns an authored script holds for a Case, with no model: its tool calls run for real on the database. `live-tools` asks an Anthropic model, opt-in, as the `live` adapter does, through the same `live.Meter` (timeouts, retries, the ceiling over every attempt). Each answer records every model turn, tool call and tool result in `trace`, written by this loop in the step vocabulary of Hypotrail's projection of an Inspect log (`src/hypotrail/agentic/projection.py`), so that `import agent` keeps them. Each tool call is also a generic entry of `tool-trace/1` (`agentkit.trace`): its `tool_result` step holds the entry's `step` (the model turn), `tool`, `status` and `duration_ms`, and the run's trace options cut or hash it. No step comes from Inspect: the trace is the kit's own record, and its `producer.tool_use` says so.
 
 The loop is written here, with the standard library: Inspect, which runs Hypotrail's own Chinook agent, is not a dependency of these two adapters (`docs/design.md`, "Why the kit's loop is not Inspect's"). The optional `inspect-tools` adapter (`inspect_agent`) plays the same script in Inspect's loop instead."""
 
@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
+from agentkit import trace
 from agentkit.adapters import RunStopped, live, sql_tool
 from agentkit.adapters.scripted import Answer, FixtureError
 from agentkit.budget import CeilingReached, Terms
@@ -145,14 +146,19 @@ class Episode:
         return metadata
 
 
+def call_status(result, tool_error: dict | None) -> str:
+    """A SQL tool call's generic status: `error` for a call Inspect would fail (`tool_error`) or a result that names an error, `ok` otherwise."""
+    return trace.ERROR if tool_error is not None or (isinstance(result, dict) and result.get("error") is not None) else trace.OK
+
+
 class ToolAgent:
     """The loop of both tool-using adapters; `_ask` gives the next model turn."""
 
     is_live = False
 
-    def __init__(self, database: Path, dataset_id: str, limits: Limits, caps: sql_tool.QueryCaps = sql_tool.QueryCaps()):
-        self._database, self._limits, self._caps = Path(database), limits, caps
-        self.settings: dict = {"data_snapshot": dataset_id, "tools": TOOLS} | limits.settings()
+    def __init__(self, database: Path, dataset_id: str, limits: Limits, caps: sql_tool.QueryCaps = sql_tool.QueryCaps(), traces: trace.Options = trace.Options()):
+        self._database, self._limits, self._caps, self._traces = Path(database), limits, caps, traces
+        self.settings: dict = {"data_snapshot": dataset_id, "tools": TOOLS} | limits.settings() | traces.settings()
 
     # The model side, given by each adapter.
     def _ask(self, episode: Episode, max_tokens: int) -> Turn:
@@ -212,12 +218,21 @@ class ToolAgent:
                 if episode.tool_calls >= limits.tool_call_cap:
                     raise Stop(TOOL_CALL_CAP)
                 episode.tool_calls += 1
-                episode.steps.append({"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]})
+                call_step = {"kind": "tool_call", "native_tool_call_id": use["id"], "function": use["name"], "arguments": use["input"]}
+                episode.steps.append(call_step)
                 if episode.elapsed() >= limits.time_seconds:
                     raise Stop("time_limit")
+                started = monotonic()
                 result, tool_error = self._execute(episode, use)
+                duration_ms = round((monotonic() - started) * 1000, 3)
                 content = json.dumps(result, default=str)
-                episode.steps.append({"kind": "tool_result", "native_tool_call_id": use["id"], "app_tool_call_id": result.get("tool_call_id"), "result": json.loads(content), "tool_error": tool_error})
+                # The call as a generic entry (`trace`), carried by its two steps with the SQL tool's ids: cut or hashed as the run's trace options say; the model is given the whole result.
+                shown = json.loads(content)
+                entry = trace.record({"step": episode.turns, "tool": use["name"], "arguments": use["input"], "status": call_status(shown, tool_error), "duration_ms": duration_ms, "result": shown}, self._traces)
+                call, result_step = trace.pair(entry, use["id"], result.get("tool_call_id"), tool_error)
+                call_step.clear()
+                call_step.update(call)
+                episode.steps.append(result_step)
                 results.append({"type": "tool_result", "tool_use_id": use["id"], "content": content} | ({"is_error": True} if tool_error is not None else {}))
             episode.messages.append({"role": "user", "content": results})
             return None
@@ -332,8 +347,8 @@ class ScriptedToolAgent(ToolAgent):
 
     name = SCRIPTED_NAME
 
-    def __init__(self, script: Path, database: Path, dataset_id: str, limits: Limits):
-        super().__init__(database, dataset_id, limits)
+    def __init__(self, script: Path, database: Path, dataset_id: str, limits: Limits, traces: trace.Options = trace.Options()):
+        super().__init__(database, dataset_id, limits, traces=traces)
         self._turns, declared = read_script(script)
         if declared is not None:
             self.settings = declared | self.settings
@@ -369,8 +384,8 @@ class LiveToolAgent(ToolAgent):
     name = LIVE_NAME
     is_live = True
 
-    def __init__(self, model: str, client, system: str, database: Path, dataset_id: str, limits: Limits):
-        super().__init__(database, dataset_id, limits)
+    def __init__(self, model: str, client, system: str, database: Path, dataset_id: str, limits: Limits, traces: trace.Options = trace.Options()):
+        super().__init__(database, dataset_id, limits, traces=traces)
         self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()} | self.settings
         self._model, self._client, self._system = model, client, system
         # By its model id only (`budget.MODEL_ADAPTERS`).
@@ -432,12 +447,12 @@ class LiveToolAgent(ToolAgent):
         }}
 
 
-def build_scripted(script: Path, workload_dir: Path, database: Path, limits: Limits = Limits()) -> ScriptedToolAgent:
-    return ScriptedToolAgent(script, database, check_database(workload_dir, database), limits)
+def build_scripted(script: Path, workload_dir: Path, database: Path, limits: Limits = Limits(), traces: trace.Options = trace.Options()) -> ScriptedToolAgent:
+    return ScriptedToolAgent(script, database, check_database(workload_dir, database), limits, traces)
 
 
-def build_live(*, live_flag: bool, model: str | None, environ, workload_dir: Path, database: Path, limits: Limits = Limits()) -> LiveToolAgent:
+def build_live(*, live_flag: bool, model: str | None, environ, workload_dir: Path, database: Path, limits: Limits = Limits(), traces: trace.Options = trace.Options()) -> LiveToolAgent:
     """The live tool-using adapter, or `LiveRefused` (or `WorkloadError`) before any call. The harness binds it to the budget's terms for its model before its first call."""
     key = live.check_request(live=live_flag, model=model, environ=environ, what="the live tool-using agent")
     dataset_id = check_database(workload_dir, database)
-    return LiveToolAgent(model, live.AnthropicClient(key), system_text(workload_dir), database, dataset_id, limits)
+    return LiveToolAgent(model, live.AnthropicClient(key), system_text(workload_dir), database, dataset_id, limits, traces)

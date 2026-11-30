@@ -18,7 +18,7 @@ from inspect_ai.solver import generate, use_tools
 from inspect_ai.tool import Tool, ToolCall, tool
 from inspect_ai.util import TokenLimit
 
-from agentkit import ledger
+from agentkit import ledger, trace
 from agentkit.adapters import agent, sql_tool
 from agentkit.adapters.scripted import Answer
 from agentkit.cases import Case
@@ -91,10 +91,10 @@ class InspectToolAgent:
     name = NAME
     is_live = False
 
-    def __init__(self, script: Path, database: Path, dataset_id: str, limits: agent.Limits):
-        self._database, self._limits = Path(database).resolve(), limits
+    def __init__(self, script: Path, database: Path, dataset_id: str, limits: agent.Limits, traces: trace.Options = trace.Options()):
+        self._database, self._limits, self._traces = Path(database).resolve(), limits, traces
         self._turns, declared = agent.read_script(script)
-        self.settings = (declared or {}) | {"data_snapshot": dataset_id, "tools": agent.TOOLS} | _settings(limits)
+        self.settings = (declared or {}) | {"data_snapshot": dataset_id, "tools": agent.TOOLS} | _settings(limits) | traces.settings()
 
     def _model(self, turns: list[dict], exhausted: dict):
         def play(messages, tools, tool_choice, config) -> ModelOutput:
@@ -135,15 +135,16 @@ class InspectToolAgent:
             max_tokens=limits.max_output_tokens, parallel_tool_calls=False,
             max_samples=1, max_tasks=1, max_connections=1, retry_on_error=0, task_retry_attempts=0, max_retries=0, cache=False,
         )
-        return Answer(fields=project(log.location, exhausted["yes"]))
+        return Answer(fields=project(log.location, exhausted["yes"], self._traces))
 
 
-def project(location: str, exhausted: bool = False) -> dict:
+def project(location: str, exhausted: bool = False, traces: trace.Options = trace.Options()) -> dict:
     """The answer's fields from the Inspect log at `location`, read through Inspect's log API: its one sample's steps, status and reason as Hypotrail's projection gives them; `script_exhausted` for a sample that errored because the script had no further turn."""
     log = read_eval_log(location)
     [sample] = log.samples
     stop_reasons = [event.output.choices[0].stop_reason for event in sample.events or [] if event.event == "model" and event.output is not None and event.output.choices]
-    steps = _steps(sample.messages, stop_reasons)
+    durations = {event.id: None if event.working_time is None else round(event.working_time * 1000, 3) for event in sample.events or [] if event.event == "tool"}
+    steps = _steps(sample.messages, stop_reasons, durations, traces)
     final = next((step["text"] for step in steps if step["kind"] == "final_answer"), None)
     status, reason = "produced", None
     if sample.error is not None:
@@ -168,15 +169,17 @@ def project(location: str, exhausted: bool = False) -> dict:
     return fields
 
 
-def _steps(messages, stop_reasons) -> list[dict]:
-    """The steps of Hypotrail's projection: a `model_turn` per assistant message, then its `tool_call`s or its `final_answer`; a `tool_result` per tool message."""
-    steps, turn = [], 0
+def _steps(messages, stop_reasons, durations: dict | None = None, traces: trace.Options = trace.Options()) -> list[dict]:
+    """The steps of Hypotrail's projection: a `model_turn` per assistant message, then its `tool_call`s or its `final_answer`; a `tool_result` per tool message. Each call with its result is also a generic entry (`agentkit.trace`), its `step` the model turn and its `duration_ms` Inspect's working time of the tool event, cut or hashed as `traces` says."""
+    steps, turn, calls = [], 0, {}
     for message in messages:
         if message.role == "assistant":
             turn += 1
             steps.append({"kind": "model_turn", "turn": turn, "stop_reason": stop_reasons[turn - 1] if turn <= len(stop_reasons) else None})
             if message.tool_calls:
-                steps.extend({"kind": "tool_call", "native_tool_call_id": call.id, "function": call.function, "arguments": call.arguments} for call in message.tool_calls)
+                for call in message.tool_calls:
+                    calls[call.id] = (turn, {"kind": "tool_call", "native_tool_call_id": call.id, "function": call.function, "arguments": call.arguments})
+                    steps.append(calls[call.id][1])
             else:
                 steps.append({"kind": "final_answer", "text": message.text})
         elif message.role == "tool":
@@ -184,13 +187,20 @@ def _steps(messages, stop_reasons) -> list[dict]:
                 result = json.loads(message.text)
             except json.JSONDecodeError:
                 result = None
-            steps.append({
-                "kind": "tool_result",
-                "native_tool_call_id": message.tool_call_id,
-                "app_tool_call_id": result.get("tool_call_id") if isinstance(result, dict) else None,
-                "result": result,
-                "tool_error": None if message.error is None else {"type": message.error.type},
-            })
+            tool_error = None if message.error is None else {"type": message.error.type}
+            app_tool_call_id = result.get("tool_call_id") if isinstance(result, dict) else None
+            if message.tool_call_id not in calls:
+                steps.append({"kind": "tool_result", "native_tool_call_id": message.tool_call_id, "app_tool_call_id": app_tool_call_id, "result": result, "tool_error": tool_error})
+                continue
+            step, call_step = calls[message.tool_call_id]
+            entry = trace.record({
+                "step": step, "tool": call_step["function"], "arguments": call_step["arguments"], "status": agent.call_status(result, tool_error),
+                "duration_ms": (durations or {}).get(message.tool_call_id), "result": result,
+            }, traces)
+            call, result_step = trace.pair(entry, message.tool_call_id, app_tool_call_id, tool_error)
+            call_step.clear()
+            call_step.update(call)
+            steps.append(result_step)
     return steps
 
 
@@ -201,5 +211,5 @@ def _final_stop_reason(steps: list[dict]) -> str | None:
     return None
 
 
-def build(script: Path, workload_dir: Path, database: Path) -> InspectToolAgent:
-    return InspectToolAgent(script, database, agent.check_database(workload_dir, database), LIMITS)
+def build(script: Path, workload_dir: Path, database: Path, traces: trace.Options = trace.Options()) -> InspectToolAgent:
+    return InspectToolAgent(script, database, agent.check_database(workload_dir, database), LIMITS, traces)

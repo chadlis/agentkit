@@ -137,7 +137,9 @@ def test_the_command_form_starts_one_process_for_the_run_and_exports_its_produce
     assert (record["status"], record["adapter"]) == ("completed", "external")
     lines = by_case(export(tmp_path, record["run_id"]))
     assert lines["D01"]["observation_status"] == "produced" and lines["D01"]["raw_answer"].startswith("The fake assistant read")
-    assert lines["D01"]["trace"] == [{"kind": "tool_call", "tool": "search", "arguments": {"case_id": "D01"}}]
+    # The assistant's tool calls (`tool-trace/1` entries, none of them SQL), each exported as Hypotrail's tool_call and tool_result.
+    assert [step["kind"] for step in lines["D01"]["trace"]] == ["tool_call", "tool_result"] * 3
+    assert [(step["tool"], step["status"]) for step in lines["D01"]["trace"] if step["kind"] == "tool_result"] == [("plan", "ok"), ("resolve_identifier", "ok"), ("search", "error")]
     assert lines["D01"]["usage"] == {"assistant": {"tokens": 15, "latency_seconds": lines["D01"]["usage"]["assistant"]["latency_seconds"], "cost_usd": 0.001}}
     assert lines["D01"]["metadata"]["assistant_settings"] == {"model": "fake-model", "temperature": 0}
     assert lines["D02"]["observation_status"] == "failed"

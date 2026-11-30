@@ -13,7 +13,7 @@ What the kit's `external` adapter sends a team's assistant for one (Case, Repeat
 | Schema | Describes |
 |---|---|
 | `request.schema.json` | One request: `schema_version`, `case_id`, `repeat`, `question`, `history` (`{role, text}` turns, `[]` when the Case has none), `configuration` and `system_text` when a Configuration is declared, and `settings`, the run's settings as the export declares them |
-| `response.schema.json` | One reply: `observation_status` (`produced` or `failed`), `raw_answer` (produced) or `failure_reason` (failed), and optionally `trace`, `usage` `{calls, input_tokens, output_tokens, cost}` (null when unknown; `cost` in USD, optional) and `settings`, flat; `schema_version`, `case_id` and `repeat` may be echoed |
+| `response.schema.json` | One reply: `observation_status` (`produced` or `failed`), `raw_answer` (produced) or `failure_reason` (failed), and optionally `trace` (a list of `tool-trace/1` entries, `contracts/tool-trace-1/`, held here as `$defs.tool_trace_entry`), `usage` `{calls, input_tokens, output_tokens, cost}` (null when unknown; `cost` in USD, optional) and `settings`, flat; `schema_version`, `case_id` and `repeat` may be echoed |
 
 JSON Schema 2020-12. The kit checks a reply with the standard library (`agentkit.adapters.external.check_reply`), by the same rules; `tests/test_external_adapter.py` holds both to the examples.
 
@@ -21,7 +21,7 @@ JSON Schema 2020-12. The kit checks a reply with the standard library (`agentkit
 
 - A request never holds a Reference: it is built from the Case's id, question and history only, and `cases.py` never opens a References file.
 - `history` is empty until the kit reads a follow-up Case's history from the Workload (PR 6 of the owner's specification).
-- `trace` is checked loosely: a list of objects, each with a `kind`, as `agent-answers/1` requires. Its steps are formalised by PR 5.
+- `trace` holds one `tool-trace/1` entry per tool call, any tool: `step`, `tool`, `arguments`, `status` (`ok` or `error`), `duration_ms` and `result`, or only the result's `result_sha256` and `result_bytes`. A reply whose trace holds anything else, a Hypotrail step with a `kind` included, is `malformed_reply`. The kit then records each entry under the run's trace options (`--trace-entry-bytes`, `--trace-results hash`), and the export writes it as Hypotrail's `tool_call` and `tool_result` steps (`contracts/tool-trace-1/README.md`). Until 2026-11-30 (PR 5 of the owner's specification) a trace was checked loosely, each step an object with a `kind`.
 - An echoed `case_id` or `repeat` must name the pair asked: a reply for another pair is refused. In the `command` form, output that answers no request (a second line, a log line) fails the next call and ends the process.
 - The reply is strict JSON: `NaN` and `Infinity` are refused. A count is a JSON integer written without a fraction: the kit refuses `1.0`, which JSON Schema's `integer` accepts.
 - A reply that is not this contract, an empty reply, a timeout, an error status or a process that ended is the kit's `failed` line, with its reason in `metadata.reason` and `metadata.failed_by` `agentkit`. A `failed` reply keeps the assistant's `failure_reason` as `metadata.reason`, with `failed_by` `assistant`.
