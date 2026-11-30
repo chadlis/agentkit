@@ -31,7 +31,7 @@ Evidence is ordered `HUMAN > RELAYED > PROXY`. A relay carries a source URL and 
   - `reservations.py`: the evaluator's budget check against committed reservation history.
   - `readings.py`: the evaluator's `reading.jsonl`, the outcome metadata of a reading, with nothing of its pairs.
 - `tests/`: offline tests; no network, no model call (`test_offline.py` reruns the suite with every socket blocked), except `test_relayed_sources.py`, which checks the relayed quotes online only under `AGENTKIT_VERIFY_RELAYED_SOURCES=1`. `tests/e2e/test_dev_end_to_end.py` runs the export through Hypotrail's `init`, `import agent`, `assess`, `compare` and a proxy `decide` whose `--source` is the `agentkit cite` line of the kit's own `PROXY` decision, and imports a three-repeat export and one with `failed` and `missing` lines. `tests/e2e/test_tool_agent_end_to_end.py` imports and assesses a `scripted-tools` export with its traces. `tests/test_sql_tool.py` also compares the copied SQL policy with Hypotrail's SQL tool at the checkout. `tests/e2e/test_conduct.py` runs `agentkit conduct` against the pinned Hypotrail, and `tests/e2e/test_evaluate.py` runs `agentkit evaluate` there with the variables of an evaluator job imitated.
-- `.github/workflows/`: `ci.yml` (pytest, then the online check of the relayed quotes), `e2e.yml` (the whole suite against Hypotrail checked out at `hypotrail.pin`, or at `hypotrail_ref` when dispatched) and `evaluator.yml` (the evaluator job: manual dispatch only, in the protected environment `held-out`, no secret).
+- `.github/workflows/`: `ci.yml` (pytest on Python 3.12 and 3.13, then the online check of the relayed quotes), `e2e.yml` (the whole suite on Python 3.12 and 3.13 against Hypotrail checked out at `hypotrail.pin`, or at `hypotrail_ref` when dispatched) and `evaluator.yml` (the evaluator job: manual dispatch only, in the protected environment `held-out`, no secret).
 - `fixtures/tool-agent-chinook-prose-dev.jsonl`: the authored script of `scripted-tools` for 15 dev Cases of the twin.
 - `budget.json`: the kit's limits, model prices and, optionally, the caps of models or adapters without a price, raised only by a pull request that says why.
 - `reservations.jsonl`: the append-only metadata of evaluator reservations and owner-only returns.
@@ -74,20 +74,27 @@ The format is the one of `import agent` at the Hypotrail commit in `hypotrail.pi
 
 ## Install
 
-Needs [uv](https://docs.astral.sh/uv/) and Python 3.13.
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.12 or 3.13. `ci.yml` and `e2e.yml` run the whole suite under each.
 
 ```
 uv sync --locked
 uv run --locked pytest
 ```
 
-The `inspect-tools` adapter needs the optional extra, `uv sync --locked --extra inspect` (Inspect, at the version Hypotrail pins); without it its tests are skipped. The tests that need the twin are skipped without a Hypotrail checkout. To run them, as `e2e.yml` does:
+The `inspect-tools` adapter needs the optional extra, `uv sync --locked --extra inspect` (Inspect, at the version Hypotrail pins), on 3.12 as on 3.13; without it its tests are skipped. The tests that need the twin are skipped without a Hypotrail checkout. To run them, as `e2e.yml` does:
 
 ```
 git clone https://github.com/chadlis/hypotrail && git -C hypotrail checkout "$(cat hypotrail.pin)"
-uv sync --locked --extra inspect
+uv sync --locked --python 3.13 --extra inspect
 uv pip install ./hypotrail
 HYPOTRAIL_CHECKOUT=hypotrail AGENTKIT_REQUIRE_TWIN=1 AGENTKIT_REQUIRE_INSPECT=1 uv run --locked --no-sync pytest
+```
+
+The pinned Hypotrail needs Python 3.13. With the kit on 3.12 (`uv sync --locked --python 3.12 --extra inspect`), give Hypotrail a Python 3.13 of its own and name it in `AGENTKIT_HYPOTRAIL_PYTHON`, which the conductor runs every Hypotrail command with. `agentkit evaluate` refuses the variable (exit 2) and needs Python 3.13, as `evaluator.yml` runs it; on 3.12 its tests against the real Hypotrail skip (`docs/design.md`, section 2.3):
+
+```
+uv venv --python 3.13 ../hypotrail-python && uv pip install --python ../hypotrail-python ./hypotrail
+AGENTKIT_HYPOTRAIL_PYTHON="$PWD/../hypotrail-python/bin/python" HYPOTRAIL_CHECKOUT=hypotrail AGENTKIT_REQUIRE_TWIN=1 AGENTKIT_REQUIRE_INSPECT=1 uv run --locked --no-sync pytest
 ```
 
 ## License

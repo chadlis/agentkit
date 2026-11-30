@@ -7,7 +7,7 @@ name = "agentkit"
 version = "0.0.0"
 description = "A reference kit that runs a free-text agent, counts its runs, and exports them for Hypotrail's import agent."
 readme = "README.md"
-requires-python = ">=3.13,<3.14"
+requires-python = ">=3.12,<3.14"
 dependencies = []
 
 [project.optional-dependencies]

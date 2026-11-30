@@ -151,7 +151,9 @@ def test_a_database_that_cannot_be_opened_is_a_result_with_an_error_not_a_crash(
 
 import ast  # noqa: E402
 import os  # noqa: E402
+import subprocess  # noqa: E402
 
+from agentkit import conductor  # noqa: E402
 from conftest import hypotrail_checkout  # noqa: E402
 
 HYPOTRAIL_SQL_TOOL = Path("src") / "hypotrail" / "agentic" / "sql_tool.py"
@@ -269,27 +271,33 @@ def test_the_file_is_opened_as_hypotrail_opens_it():
         assert line in theirs and line in ours, line
 
 
-def hypotrail_sql_tool(monkeypatch):
-    """Hypotrail's SQL tool module at the checkout, loaded without Inspect: `run_query` and `schema_description` need neither Inspect nor anyio, so the two are stood in for, and only the tools' wrappers would use them."""
-    import importlib.util
-    import sys
-    import types
+# Run by the Python that runs Hypotrail (`conductor.hypotrail_command`): the kit's own, or a Python 3.13 of its own beside a kit on 3.12.
+THEIR_RESULTS = """import importlib.util, sys, types
+path, database, sql = sys.argv[1:]
+import hypotrail.core.data  # the read-only opener the tool imports
+inspect_tool = types.ModuleType("inspect_ai.tool")
+inspect_tool.Tool, inspect_tool.tool = object, lambda function: function
+for name, module in (("anyio", types.ModuleType("anyio")), ("inspect_ai", types.ModuleType("inspect_ai")), ("inspect_ai.tool", inspect_tool)):
+    sys.modules.setdefault(name, module)
+spec = importlib.util.spec_from_file_location("hypotrail_sql_tool_at_checkout", path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(repr({"query": module.run_query(database, sql), "schema": module.schema_description(database)}))
+"""
+
+
+def hypotrail_sql_tool_results(database: Path, sql: str) -> dict:
+    """What Hypotrail's SQL tool module at the checkout returns for `sql` and for the schema, loaded without Inspect: `run_query` and `schema_description` need neither Inspect nor anyio, so the two are stood in for, and only the tools' wrappers would use them."""
     path = hypotrail_checkout() / HYPOTRAIL_SQL_TOOL
-    try:
-        import hypotrail.core.data  # noqa: F401  (the read-only opener the tool imports)
-    except ImportError as error:
-        twin_or_skip(f"Hypotrail is not installed here ({error}): uv pip install ./hypotrail")
+    python = conductor.hypotrail_command()[0]
+    found = subprocess.run([python, "-c", "import hypotrail.core.data"], capture_output=True, text=True)
+    if found.returncode != 0:
+        twin_or_skip(f"Hypotrail is not installed for {python}: uv pip install ./hypotrail, or name a Python that has it in {conductor.HYPOTRAIL_PYTHON}")
     if not path.is_file():
         twin_or_skip(f"no Hypotrail SQL tool at {path}: set HYPOTRAIL_CHECKOUT to a Hypotrail checkout")
-    inspect_tool = types.ModuleType("inspect_ai.tool")
-    inspect_tool.Tool, inspect_tool.tool = object, lambda function: function
-    for name, module in (("anyio", types.ModuleType("anyio")), ("inspect_ai", types.ModuleType("inspect_ai")), ("inspect_ai.tool", inspect_tool)):
-        if name not in sys.modules:
-            monkeypatch.setitem(sys.modules, name, module)
-    spec = importlib.util.spec_from_file_location("hypotrail_sql_tool_at_checkout", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    done = subprocess.run([python, "-c", THEIR_RESULTS, str(path), str(database), sql], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    return ast.literal_eval(done.stdout)
 
 
 @pytest.mark.parametrize("sql", [
@@ -299,10 +307,10 @@ def hypotrail_sql_tool(monkeypatch):
     "SELECT name FROM sqlite_master", "SELECT 1; SELECT 2", "SELEC 1",
     "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3) SELECT x FROM n",
 ])
-def test_both_tools_give_the_same_result_on_the_same_file(database, sql, monkeypatch):
-    theirs = hypotrail_sql_tool(monkeypatch)
-    ours = sql_tool.run_query(database, sql, "agentkit-test-1")
-    their = theirs.run_query(database, sql)
+def test_both_tools_give_the_same_result_on_the_same_file(database, sql):
+    theirs = hypotrail_sql_tool_results(database, sql)
+    # Hypotrail's results cross a process as their `repr`, read back as the same Python values.
+    ours, their = sql_tool.run_query(database, sql, "agentkit-test-1"), theirs["query"]
     assert their.pop("tool_call_id").startswith("hypotrail-") and ours.pop("tool_call_id") == "agentkit-test-1"
     assert ours == their
-    assert sql_tool.schema_description(database) == theirs.schema_description(database)
+    assert sql_tool.schema_description(database) == theirs["schema"]

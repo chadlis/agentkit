@@ -11,11 +11,16 @@ permissions:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    # agentkit supports Python 3.12 and 3.13: the whole suite runs under each.
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       - run: uv sync --locked
       # Offline: no secret is passed, so no live model call can run here (AGENTS.md).
       - run: uv run --locked pytest

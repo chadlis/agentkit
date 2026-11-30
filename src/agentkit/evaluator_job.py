@@ -20,7 +20,7 @@ from pathlib import Path
 from agentkit import budget, evaluator, harness, ledger, readings, reservations, rules
 from agentkit.adapters.scripted import NAME as SCRIPTED, FixtureError, ScriptedAdapter
 from agentkit.cases import WorkloadError
-from agentkit.conductor import CONFIGURATION, HypotrailFailed, call_hypotrail
+from agentkit.conductor import CONFIGURATION, HYPOTRAIL_PYTHON, HypotrailFailed, call_hypotrail
 from agentkit.export import export
 
 SCHEMA_VERSION = "kit-aggregate/1"
@@ -137,10 +137,12 @@ def verify_reservation(candidate: str, hypotrail_commit: str, reservations_check
 def read(workload_dir: Path, candidate: str, out: Path, reservations_checkout: Path | None = None) -> dict:
     """Reads `candidate` on the held-out Partition under the evaluator entry point, writes the published files in `out`, and returns `aggregate.json`.
 
-    Outside a job of the evaluator workflow, the reading is recorded `refused` with no pair and raises `HeldOutRefused`, before the fixture is read. A reading the report could not name (an `out` that holds files, a job variable or a checkout commit missing, a candidate that is no fixture) is invalid input and records nothing. An open stop or a spent budget of held-out readings records it `refused` and raises, with no adapter call. Once counted, any error, SIGINT or SIGTERM closes it `failed`, spent, and retains its metadata: a failing Hypotrail command raises `HypotrailFailed`, any other error `ReadingFailed`."""
+    Outside a job of the evaluator workflow, the reading is recorded `refused` with no pair and raises `HeldOutRefused`, before the fixture is read. A reading the report could not name (an `out` that holds files, a job variable or a checkout commit missing, a candidate that is no fixture), or one asked to run Hypotrail under another Python (`AGENTKIT_HYPOTRAIL_PYTHON` set), is invalid input and records nothing. An open stop or a spent budget of held-out readings records it `refused` and raises, with no adapter call. Once counted, any error, SIGINT or SIGTERM closes it `failed`, spent, and retains its metadata: a failing Hypotrail command raises `HypotrailFailed`, any other error `ReadingFailed`."""
     if not evaluator.in_evaluator_job():
         harness.refuse_held_out(evaluator.HELD_OUT, SCRIPTED, None)
     with evaluator.entry_point():
+        if os.environ.get(HYPOTRAIL_PYTHON):
+            raise WorkloadError(f"{HYPOTRAIL_PYTHON} is set: the evaluator runs Hypotrail under its own Python only, as evaluator.yml installs it")
         if CONFIGURATION.fullmatch(candidate) is None:
             raise WorkloadError(f"--candidate is a fixture name, not {candidate!r}")
         if out.exists() and (not out.is_dir() or any(out.iterdir())):

@@ -17,6 +17,11 @@ permissions:
 jobs:
   dev-end-to-end:
     runs-on: ubuntu-latest
+    # agentkit supports Python 3.12 and 3.13: the whole suite runs under each, against the same pinned Hypotrail.
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - id: pin
@@ -31,10 +36,18 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v6
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       # With the optional inspect extra: the inspect-tools adapter runs Inspect's loop offline here.
       - run: uv sync --locked --extra inspect
-      - run: uv pip install ./hypotrail
+      # The pinned Hypotrail needs Python 3.13. On 3.13 it is installed beside the kit, as in evaluator.yml.
+      - if: ${{ matrix.python == '3.13' }}
+        run: uv pip install ./hypotrail
+      # On 3.12 it gets a Python 3.13 of its own, which the kit runs it with (AGENTKIT_HYPOTRAIL_PYTHON).
+      - if: ${{ matrix.python == '3.12' }}
+        run: |
+          uv venv --python 3.13 "$RUNNER_TEMP/hypotrail-python"
+          uv pip install --python "$RUNNER_TEMP/hypotrail-python" ./hypotrail
+          echo "AGENTKIT_HYPOTRAIL_PYTHON=$RUNNER_TEMP/hypotrail-python/bin/python" >> "$GITHUB_ENV"
       # Offline: no secret is passed, so no live model call can run here (AGENTS.md).
       # The whole suite runs, and a test that needs the twin fails instead of skipping.
       - run: uv run --locked --no-sync pytest

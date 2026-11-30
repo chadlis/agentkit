@@ -5,6 +5,7 @@ A failing assertion here shows counts only, never a held-out question or Case ID
 import pytest
 
 from agentkit import evaluator
+from agentkit.conductor import HYPOTRAIL_PYTHON
 from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import read_cases
 from agentkit.cli import main
@@ -22,9 +23,10 @@ def plain_process(monkeypatch) -> None:
 
 
 def evaluator_job(monkeypatch, workflow_ref: str = EVALUATOR_WORKFLOW_REF) -> None:
-    """The variables GitHub Actions sets in a job of the evaluator workflow, imitated."""
+    """The variables GitHub Actions sets in a job of the evaluator workflow, imitated; the job names no other Python for Hypotrail."""
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_WORKFLOW_REF", workflow_ref)
+    monkeypatch.delenv(HYPOTRAIL_PYTHON, raising=False)
 
 
 def count_adapter_calls(monkeypatch) -> list:

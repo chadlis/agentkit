@@ -48,8 +48,13 @@ class Journal:
     detail: str = ""
 
 
+# The Python that runs Hypotrail, when it is not the kit's own: the pinned Hypotrail needs Python 3.13, and a kit on 3.12 runs it with a 3.13 of its own.
+HYPOTRAIL_PYTHON = "AGENTKIT_HYPOTRAIL_PYTHON"
+
+
 def hypotrail_command() -> list[str]:
-    return [sys.executable, "-m", "hypotrail"]
+    """`python -m hypotrail`, under `AGENTKIT_HYPOTRAIL_PYTHON` when it is set, else under the kit's own Python."""
+    return [os.environ.get(HYPOTRAIL_PYTHON) or sys.executable, "-m", "hypotrail"]
 
 
 def check_configurations(text: str) -> list[str]:
