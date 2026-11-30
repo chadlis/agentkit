@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import socket
 import sys
 import threading
 from dataclasses import dataclass
@@ -187,6 +188,7 @@ def test_a_command_that_times_out_gives_a_failed_line_and_the_unknown_tokens_sto
     ("empty", external.NO_REPLY),
     ("exit", external.ASSISTANT_EXITED),
     ("wrong_pair", external.MALFORMED_REPLY),
+    ("nan", external.MALFORMED_REPLY),
 ])
 def test_a_command_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason_never_a_crash(workload, tmp_path, behaviour, reason):
     allow_external()
@@ -197,6 +199,17 @@ def test_a_command_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason_nev
     lines = by_case(export(tmp_path, record["run_id"]))
     assert (lines["D01"]["observation_status"], lines["D01"]["metadata"]["reason"]) == ("failed", reason)
     assert [line["observation_status"] for line in lines.values()] == ["failed", "missing", "missing"]
+
+
+def test_a_command_that_writes_a_line_no_request_asked_for_fails_the_next_call_and_is_stopped(workload, tmp_path):
+    allow_external()
+    plan = Plan(tmp_path, D01="two_lines")
+    assert run(workload, "--command", command_for(plan)) == cli.EXIT_BUDGET
+    lines = by_case(export(tmp_path, last_record()["run_id"]))
+    assert lines["D01"]["observation_status"] == "produced"
+    # The extra line is never read as D02's reply: D02 fails, and the process is not asked again.
+    assert (lines["D02"]["observation_status"], lines["D02"]["metadata"]["reason"]) == ("failed", external.MALFORMED_REPLY)
+    assert [entry["case_id"] for entry in plan.requests()] == ["D01"]
 
 
 def test_a_command_that_cannot_start_is_a_failed_line(workload, tmp_path):
@@ -241,7 +254,10 @@ def test_an_http_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason(workl
 
 def test_an_unreachable_url_is_a_failed_line(workload, tmp_path):
     allow_external()
-    assert run(workload, "--url", "http://127.0.0.1:9/answer") == cli.EXIT_BUDGET
+    # A port this process holds and does not listen on: the connection is refused.
+    with socket.socket() as held:
+        held.bind(("127.0.0.1", 0))
+        assert run(workload, "--url", f"http://127.0.0.1:{held.getsockname()[1]}/answer") == cli.EXIT_BUDGET
     lines = by_case(export(tmp_path, last_record()["run_id"]))
     assert lines["D01"]["metadata"]["reason"] == external.ASSISTANT_UNAVAILABLE
 
@@ -260,6 +276,7 @@ def test_the_python_form_answers_through_its_class(workload, tmp_path, monkeypat
     ("empty", external.NO_REPLY),
     ("raise", external.ASSISTANT_ERROR),
     ("garbage", external.MALFORMED_REPLY),
+    ("unwritable", external.MALFORMED_REPLY),
 ])
 def test_a_python_call_that_returns_nothing_or_raises_is_a_failed_line(workload, tmp_path, monkeypatch, behaviour, reason):
     allow_external()

@@ -147,7 +147,16 @@ def check_reply(reply, case_id: str, repeat: int) -> dict:
     settings = reply.get("settings", {})
     if not isinstance(settings, dict) or not all(isinstance(key, str) and key and _scalar(value) for key, value in settings.items()):
         bad("has settings that are not a flat object")
+    try:
+        # What the ledger and the export will write: strict JSON, so a value a Python class returns that JSON cannot hold, or a NaN, fails the call here and not the run later.
+        json.dumps(reply, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as error:
+        bad(f"holds a value JSON cannot write: {type(error).__name__}")
     return reply
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
 
 
 def parse_reply(body: bytes):
@@ -155,7 +164,7 @@ def parse_reply(body: bytes):
     if not body.strip():
         raise CallFailed(NO_REPLY, "the call returned nothing")
     try:
-        return json.loads(body.decode("utf-8"))
+        return json.loads(body.decode("utf-8"), parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise CallFailed(MALFORMED_REPLY, f"the reply is not JSON: {type(error).__name__}") from error
 
@@ -206,6 +215,15 @@ class CommandAssistant:
         deadline = monotonic() + seconds
         out = (json.dumps(request, ensure_ascii=False) + "\n").encode("utf-8")
         stdin, stdout = self._process.stdin.fileno(), self._process.stdout.fileno()
+        if not self._buffer and select.select([stdout], [], [], 0)[0]:
+            self._buffer = os.read(stdout, 65536)
+            if not self._buffer:
+                self._end()
+                raise CallFailed(ASSISTANT_EXITED, "the command's process closed its output")
+        if self._buffer:
+            # Output that answers no request: every later reply would be read for the wrong pair.
+            self._end()
+            raise CallFailed(MALFORMED_REPLY, "the command's process wrote output that answers no request")
         while out or b"\n" not in self._buffer:
             left = deadline - monotonic()
             if left <= 0:
@@ -410,7 +428,10 @@ class ExternalAdapter:
         return Answer(fields=fields)
 
     def close(self) -> None:
-        self._assistant.close()
+        try:
+            self._assistant.close()
+        except OSError:
+            pass
 
 
 def build(*, command: str | None, url: str | None, python: str | None, timeout: float | None, workload_dir: Path, configuration: str | None) -> ExternalAdapter:

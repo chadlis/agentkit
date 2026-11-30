@@ -72,6 +72,8 @@ class FakeAssistant:
             raise RuntimeError("the fake assistant broke")
         if behaviour(self.plan, request) == "garbage":
             return "not an Answer"
+        if behaviour(self.plan, request) == "unwritable":
+            return Answer(fields={"observation_status": "produced", "raw_answer": "A", "trace": [{"kind": "tool_call", "arguments": {1, 2}}]})
         fields = reply(self.plan, request)
         return None if fields is None else Answer(fields=fields)
 
@@ -86,6 +88,10 @@ def main(plan_path: str) -> int:
             return 0
         if kind == "garbage":
             sys.stdout.write("this is not JSON\n")
+        elif kind == "nan":
+            sys.stdout.write('{"observation_status": "produced", "raw_answer": "A", "settings": {"temperature": NaN}}\n')
+        elif kind == "two_lines":
+            sys.stdout.write(json.dumps(reply(plan, request)) + "\n" + json.dumps(reply(plan, request)) + "\n")
         else:
             fields = reply(plan, request)
             sys.stdout.write("\n" if fields is None else json.dumps(fields) + "\n")
