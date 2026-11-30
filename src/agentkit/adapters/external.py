@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 
+from agentkit import trace
 from agentkit.adapters import live
 from agentkit.adapters.scripted import Answer
 from agentkit.budget import Allowance, CeilingReached, Terms
@@ -134,9 +135,13 @@ def check_reply(reply, case_id: str, repeat: int) -> dict:
             bad("is failed without a failure_reason, or with a raw_answer")
     else:
         bad("has no observation_status produced or failed")
-    trace = reply.get("trace", [])
-    if not isinstance(trace, list) or not all(isinstance(step, dict) and isinstance(step.get("kind"), str) and step["kind"] for step in trace):
-        bad("has a trace that is not a list of steps, each with a kind")
+    steps = reply.get("trace", [])
+    if not isinstance(steps, list):
+        bad("has a trace that is not a list of tool-trace/1 entries")
+    for position, entry in enumerate(steps, start=1):
+        why = trace.check_entry(entry)
+        if why is not None:
+            bad(f"has a trace whose entry {position} is not a tool-trace/1 entry: it {why}")
     usage = reply.get("usage", {name: None for name in USAGE_KEYS})
     if (
         not isinstance(usage, dict) or not set(USAGE_KEYS) <= set(usage) <= {*USAGE_KEYS, "cost"}
@@ -366,7 +371,7 @@ class ExternalAdapter:
     is_live = True
     budget_names = (NAME,)
 
-    def __init__(self, assistant, timeout: float = DEFAULT_TIMEOUT, configuration: str | None = None, system_text: str | None = None):
+    def __init__(self, assistant, timeout: float = DEFAULT_TIMEOUT, configuration: str | None = None, system_text: str | None = None, traces: trace.Options = trace.Options()):
         if not (isinstance(timeout, (int, float)) and math.isfinite(timeout) and timeout > 0):
             raise ExternalError("--timeout is a number of seconds above 0")
         self._assistant, self._timeout = assistant, float(timeout)
@@ -375,6 +380,8 @@ class ExternalAdapter:
         self.settings = {"adapter": NAME, "form": assistant.form, "producer": assistant.producer, "target_sha256": sha256(assistant.target)}
         if configuration is not None:
             self.settings |= {"configuration": configuration, "system_text_sha256": sha256(system_text)}
+        self._traces = traces
+        self.settings |= traces.settings()
         self.allowance: Allowance | None = None
 
     def bind(self, terms: Terms) -> None:
@@ -429,7 +436,8 @@ class ExternalAdapter:
         else:
             metadata = {"reason": reply["failure_reason"], "failed_by": "assistant"} | metadata
         if "trace" in reply:
-            fields["trace"] = reply["trace"]
+            # Each entry as the run's trace options say: cut over the entry limit, or only its result's digest. The export maps them to Hypotrail's steps.
+            fields["trace"] = [trace.record(entry, self._traces) for entry in reply["trace"]]
         fields["usage"] = {USAGE_ENTRY: {"tokens": tokens, "latency_seconds": latency, "cost_usd": usage.get("cost")}}
         fields["metadata"] = metadata
         return Answer(fields=fields)
@@ -441,7 +449,7 @@ class ExternalAdapter:
             pass
 
 
-def build(*, command: str | None, url: str | None, python: str | None, timeout: float | None, workload_dir: Path, configuration: str | None) -> ExternalAdapter:
+def build(*, command: str | None, url: str | None, python: str | None, timeout: float | None, workload_dir: Path, configuration: str | None, traces: trace.Options = trace.Options()) -> ExternalAdapter:
     """The adapter for exactly one of `--command`, `--url` and `--python`; `ExternalError` otherwise. Nothing is started: the command's process starts at the first call."""
     given = [value for value in (command, url, python) if value is not None]
     if len(given) != 1:
@@ -453,4 +461,4 @@ def build(*, command: str | None, url: str | None, python: str | None, timeout: 
     else:
         assistant = PythonAssistant(python)
     system_text = None if configuration is None else configuration_text(workload_dir, configuration)
-    return ExternalAdapter(assistant, DEFAULT_TIMEOUT if timeout is None else timeout, configuration, system_text)
+    return ExternalAdapter(assistant, DEFAULT_TIMEOUT if timeout is None else timeout, configuration, system_text, traces)

@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from agentkit import budget, conductor, decisions, evaluator_job, evaluator_local, harness, ledger, markers, readings, stops
+from agentkit import budget, conductor, decisions, evaluator_job, evaluator_local, harness, ledger, markers, readings, stops, trace
 from agentkit.adapters import agent, external, live
 from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import DEV, WorkloadError
@@ -20,8 +20,9 @@ EXIT_OPEN_STOP = 5
 EXIT_BUDGET = 8
 EXIT_HELD_OUT_REFUSED = 9
 RUN_OPTIONS = ("workload_dir", "partition", "adapter")
-ADAPTER_OPTIONS = ("fixture", "model", "repeats", "script", "database", "command", "url", "python", "timeout", "configuration")
+ADAPTER_OPTIONS = ("fixture", "model", "repeats", "script", "database", "command", "url", "python", "timeout", "configuration", "trace_results", "trace_entry_bytes")
 EXTERNAL_OPTIONS = ("command", "url", "python", "timeout", "configuration")
+TRACE_OPTIONS = ("trace_results", "trace_entry_bytes")
 INVALID = (WorkloadError, ledger.LedgerError, budget.BudgetError, stops.StopsError, decisions.DecisionError, markers.MarkerError, readings.RecordError)
 
 
@@ -39,6 +40,8 @@ def add_run_options(parser: argparse.ArgumentParser, required: bool) -> None:
     parser.add_argument("--python", metavar="MODULE:CLASS", help="external only: an importable class with a name and answer(case, repeat) -> Answer | None")
     parser.add_argument("--timeout", type=float, metavar="SECONDS", help=f"external only, --command and --url: the most one call may take (default {external.DEFAULT_TIMEOUT:g})")
     parser.add_argument("--configuration", metavar="NAME", help="external only: send the Workload's Configuration NAME and its system text with every request")
+    parser.add_argument("--trace-results", metavar="MODE", help="the adapters with a trace (the tool-using adapters and external): content keeps each tool result (the default), hash keeps only its SHA-256 and size")
+    parser.add_argument("--trace-entry-bytes", type=int, metavar="N", help=f"the adapters with a trace: the most bytes one trace entry may hold, its result then its arguments cut beyond, and flagged (default {trace.DEFAULT_ENTRY_BYTES}, at least {trace.MIN_ENTRY_BYTES})")
     parser.add_argument("--repeats", type=int, metavar="N", help="run every Case N times, repeat 0 to N-1 (default 1)")
 
 
@@ -103,25 +106,33 @@ def _start(args: argparse.Namespace) -> str:
     harness.refuse_held_out(args.partition, args.adapter, None)
     if args.adapter != external.NAME and any(getattr(args, name) is not None for name in EXTERNAL_OPTIONS):
         raise WorkloadError("--command, --url, --python, --timeout and --configuration are for the external adapter")
+    if args.adapter not in (*agent.NAMES, external.NAME) and any(getattr(args, name) is not None for name in TRACE_OPTIONS):
+        raise WorkloadError("--trace-results and --trace-entry-bytes are for the adapters with a trace: the tool-using adapters and external")
+    traces = trace.Options(
+        results=trace.CONTENT if args.trace_results is None else args.trace_results,
+        entry_bytes=trace.DEFAULT_ENTRY_BYTES if args.trace_entry_bytes is None else args.trace_entry_bytes,
+    )
     if args.adapter in agent.NAMES:
         if args.database is None or args.fixture is not None:
             raise WorkloadError("the tool-using adapters need --database, and take no --fixture")
         if args.adapter == agent.INSPECT_NAME:
             if args.script is None or args.model is not None or args.live:
                 raise WorkloadError("inspect-tools needs --script, and takes neither --model nor --live: it runs no live model")
+            if traces.results == trace.HASH:
+                raise WorkloadError("inspect-tools takes no --trace-results hash: Inspect's native log, kept under ledger/inspect/, holds every result")
             try:
                 from agentkit.adapters import inspect_agent
             except ImportError as error:
                 raise WorkloadError(f"inspect-tools needs Inspect, the optional inspect extra (uv sync --extra inspect): {error}") from error
-            adapter = inspect_agent.build(args.script, args.workload_dir, args.database)
+            adapter = inspect_agent.build(args.script, args.workload_dir, args.database, traces)
         elif args.adapter == agent.SCRIPTED_NAME:
             if args.script is None or args.model is not None or args.live:
                 raise WorkloadError("scripted-tools needs --script, and takes neither --model nor --live")
-            adapter = agent.build_scripted(args.script, args.workload_dir, args.database)
+            adapter = agent.build_scripted(args.script, args.workload_dir, args.database, traces=traces)
         else:
             if args.script is not None:
                 raise WorkloadError("--script is for scripted-tools")
-            adapter = agent.build_live(live_flag=args.live, model=args.model, environ=os.environ, workload_dir=args.workload_dir, database=args.database)
+            adapter = agent.build_live(live_flag=args.live, model=args.model, environ=os.environ, workload_dir=args.workload_dir, database=args.database, traces=traces)
     elif args.script is not None or args.database is not None:
         raise WorkloadError("--script and --database are for the tool-using adapters")
     elif args.adapter == external.NAME:
@@ -129,7 +140,7 @@ def _start(args: argparse.Namespace) -> str:
             raise WorkloadError("the external adapter takes neither --fixture, --model nor --live: it calls the team's assistant, budgeted by the unpriced entry external")
         if args.python is not None and args.timeout is not None:
             raise WorkloadError("--timeout is for --command and --url: the python form runs in the kit's process")
-        adapter = external.build(command=args.command, url=args.url, python=args.python, timeout=args.timeout, workload_dir=args.workload_dir, configuration=args.configuration)
+        adapter = external.build(command=args.command, url=args.url, python=args.python, timeout=args.timeout, workload_dir=args.workload_dir, configuration=args.configuration, traces=traces)
     elif args.adapter == live.NAME:
         if args.fixture is not None:
             raise WorkloadError("--fixture is for the scripted adapter")
@@ -185,7 +196,7 @@ def _run(args: argparse.Namespace) -> int:
 def _export(args: argparse.Namespace) -> int:
     given = [name for name in RUN_OPTIONS if getattr(args, name) is not None]
     if args.run is not None and (given or args.live or any(getattr(args, name) is not None for name in ADAPTER_OPTIONS)):
-        print("invalid input: --run exports an existing run and takes none of --workload-dir, --set, --adapter, --fixture, --model, --live, --repeats, --script, --database, --command, --url, --python, --timeout, --configuration", file=sys.stderr)
+        print("invalid input: --run exports an existing run and takes none of --workload-dir, --set, --adapter, --fixture, --model, --live, --repeats, --script, --database, --command, --url, --python, --timeout, --configuration, --trace-results, --trace-entry-bytes", file=sys.stderr)
         return EXIT_INVALID_INPUT
     if args.run is None and len(given) != len(RUN_OPTIONS):
         print("invalid input: give --run, or all of --workload-dir, --set, --adapter and the adapter's options", file=sys.stderr)

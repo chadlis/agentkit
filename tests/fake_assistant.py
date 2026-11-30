@@ -4,6 +4,8 @@
 - `http`: `reply` is served by the tests' local server on 127.0.0.1.
 - `python`: `fake_assistant:FakeAssistant`, which reads its plan from `AGENTKIT_FAKE_PLAN`.
 
+Its trace holds three tools that are not SQL (`plan`, `resolve_identifier`, `search`), as `tool-trace/1` entries.
+
 The plan is a JSON file: `log`, a file every request is appended to, and `behaviours`, by case_id (default `produce`). No model, no network."""
 
 import json
@@ -29,6 +31,23 @@ def log(plan: dict, request) -> None:
         file.write(json.dumps(request, ensure_ascii=False) + "\n")
 
 
+def trace(kind: str, request: dict):
+    """The assistant's tool calls in `tool-trace/1` (`contracts/tool-trace-1/`): a plan, an identifier resolved and a search that fails, none of them SQL. `big` makes the search's result long; `old_trace` and `bad_entry` are traces the contract refuses."""
+    case_id = request["case_id"]
+    if kind == "old_trace":
+        return [{"kind": "tool_call", "tool": "search", "arguments": {"case_id": case_id}}]
+    if kind == "bad_entry":
+        return [{"step": 0, "tool": "plan", "arguments": {}, "status": "done", "duration_ms": 1}]
+    search = {"error": {"code": "NO_INDEX", "message": "the search index is not built"}}
+    if kind == "big":
+        search = {"hits": [{"id": index, "text": f"« hit {index} » with a \"quote\""} for index in range(200)]}
+    return [
+        {"step": 1, "tool": "plan", "arguments": {"question": request["question"]}, "result": {"plan": f"confidential-plan-for-{case_id}", "steps": ["resolve", "search"]}, "status": "ok", "duration_ms": 0.25},
+        {"step": 2, "tool": "resolve_identifier", "arguments": {"text": case_id}, "result": {"id": f"confidential-id-{case_id}"}, "status": "ok", "duration_ms": 1.5},
+        {"step": 3, "tool": "search", "arguments": {"query": case_id}, "result": search, "status": "ok" if kind == "big" else "error", "duration_ms": None},
+    ]
+
+
 def reply(plan: dict, request: dict) -> dict | None:
     """The reply of `behaviour`, or None for a call that returns nothing; `sleep` waits past every test timeout first."""
     kind = behaviour(plan, request)
@@ -47,7 +66,7 @@ def reply(plan: dict, request: dict) -> dict | None:
         "repeat": request["repeat"],
         "observation_status": "produced",
         "raw_answer": f"The fake assistant read {len(request['question'])} characters for {request['case_id']}.",
-        "trace": [{"kind": "tool_call", "tool": "search", "arguments": {"case_id": request["case_id"]}}],
+        "trace": trace(kind, request),
         "usage": usage,
         "settings": {"model": "fake-model", "temperature": 0},
     }

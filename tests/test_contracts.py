@@ -11,7 +11,7 @@ from contract_formats import FORMATS
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"
 SCHEMAS = sorted(CONTRACTS.glob("*/*.schema.json"))
-OWNED = ("kit-decision-1", "kit-aggregate-1", "kit-status-1", "agent-evaluation-review-1", "agent-call-1")
+OWNED = ("kit-decision-1", "kit-aggregate-1", "kit-status-1", "agent-evaluation-review-1", "agent-call-1", "tool-trace-1")
 
 
 def load(path):

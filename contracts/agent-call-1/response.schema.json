@@ -12,7 +12,7 @@
     "observation_status": {"enum": ["produced", "failed"]},
     "raw_answer": {"type": "string"},
     "failure_reason": {"type": "string", "minLength": 1},
-    "trace": {"type": "array", "items": {"type": "object", "required": ["kind"], "properties": {"kind": {"type": "string", "minLength": 1}}}},
+    "trace": {"type": "array", "items": {"$ref": "#/$defs/tool_trace_entry"}},
     "usage": {
       "type": "object",
       "additionalProperties": false,
@@ -39,5 +39,41 @@
       "if": {"properties": {"observation_status": {"const": "failed"}}},
       "then": {"required": ["failure_reason"], "not": {"required": ["raw_answer"]}}
     }
-  ]
+  ],
+  "$defs": {
+    "tool_trace_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step", "tool", "arguments", "status", "duration_ms"],
+      "properties": {
+        "step": {"type": "integer", "minimum": 1},
+        "tool": {"type": "string", "minLength": 1, "maxLength": 256},
+        "arguments": {"type": ["object", "string"]},
+        "status": {"enum": ["ok", "error"]},
+        "duration_ms": {"type": ["number", "null"], "minimum": 0},
+        "result": true,
+        "result_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "result_bytes": {"type": "integer", "minimum": 0},
+        "arguments_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "arguments_bytes": {"type": "integer", "minimum": 0},
+        "truncated": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": ["arguments", "result"]}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["truncated"], "properties": {"truncated": {"contains": {"const": "arguments"}}}},
+          "then": {"required": ["arguments_sha256", "arguments_bytes"], "properties": {"arguments": {"type": "string"}}},
+          "else": {"properties": {"arguments": {"type": "object"}}, "not": {"anyOf": [{"required": ["arguments_sha256"]}, {"required": ["arguments_bytes"]}]}}
+        },
+        {
+          "if": {"required": ["truncated"], "properties": {"truncated": {"contains": {"const": "result"}}}},
+          "then": {"required": ["result", "result_sha256", "result_bytes"], "properties": {"result": {"type": "string"}}}
+        },
+        {
+          "if": {"required": ["result"], "not": {"required": ["truncated"], "properties": {"truncated": {"contains": {"const": "result"}}}}},
+          "then": {"not": {"anyOf": [{"required": ["result_sha256"]}, {"required": ["result_bytes"]}]}},
+          "else": {"required": ["result_sha256", "result_bytes"]}
+        }
+      ]
+    }
+  }
 }
