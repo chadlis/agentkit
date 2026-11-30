@@ -4,7 +4,7 @@ Owner: chadlis/agentkit. The decision is the owner's round 6 ([chadlis/hypotrail
 
 `review.json` is the receipt of the evaluator job's proxy Decision, published beside `aggregate.json` (`kit-aggregate/1`, whose `decision` stays null). It holds the Decision's id, the Assessment it cites, the Candidate, the rule `held-out-share-at-least@1`, the aggregate and threshold the rule read, the option and the Decision's `source`. Aggregates and ids only.
 
-Update, 2026-11-30: the local mode of the evaluator (`agentkit evaluate --local`) publishes the same receipt. Its `source` cites the line of `reservations.local.jsonl` that admitted the reading, by number and SHA-256, and the kit's commit: `local:reservations.local.jsonl#<n>@<sha256>;kit=<repository>@<commit>;configuration_digest=<sha256>;acceptance=<rule>:<sha256>`. The `local:` prefix keeps it apart from a reservation on `main`; nothing in it is authenticated. Every receipt accepted before is still accepted.
+Update, 2026-11-30: the local mode of the evaluator (`agentkit evaluate --local`) publishes the same receipt. Its `source` cites the line of `reservations.local.jsonl` that admitted the reading, by number and SHA-256, and the kit's commit: `local:reservations.local.jsonl#<n>@<sha256>;kit=<repository>@<commit>;hypotrail_python=<sha256 of the Python that ran Hypotrail>;configuration_digest=<sha256>;acceptance=<rule>:<sha256>`. The `local:` prefix keeps it apart from a reservation on `main`; nothing in it is authenticated. Every receipt accepted before is still accepted.
 
 ## Files
 

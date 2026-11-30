@@ -2,6 +2,7 @@
 
 Synthetic held-out folders and a fake Hypotrail only; no real held-out data is read. Offline; no model call."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -139,7 +140,8 @@ def test_a_local_reading_publishes_only_the_aggregate_its_review_receipt_and_its
     # The verdict is a proxy Decision under acceptance.json, cited by the local reservation.
     assert (review["author"], review["option"], review["at_least"], review["value"]) == ("proxy", "accepted", ACCEPTANCE["at_least"], 1.0)
     acceptance = rules.parse_acceptance(json.dumps(ACCEPTANCE).encode(), rules.ACCEPTANCE_FILE)
-    assert review["source"] == f"{reading_id};kit={decisions.KIT}@{kit_commit()};configuration_digest={line['configuration_digest']};acceptance={acceptance.rule}:{acceptance.digest}"
+    assert (line["hypotrail_python"], line["hypotrail_python_sha256"]) == (sys.executable, hashlib.sha256(Path(sys.executable).resolve().read_bytes()).hexdigest())
+    assert review["source"] == f"{reading_id};kit={decisions.KIT}@{kit_commit()};hypotrail_python={line['hypotrail_python_sha256']};configuration_digest={line['configuration_digest']};acceptance={acceptance.rule}:{acceptance.digest}"
     assert json_lines(Path("published/reading.jsonl")) == [{
         "candidate": "first", "configuration_digest": readings.digest({"configuration": "first"}), "job_commit": kit_commit(), "job_run": reading_id, "status": "completed",
     }]
@@ -177,6 +179,7 @@ def test_the_total_cap_is_read_from_the_budget_and_respected(team):
         local_reservations.reserve(
             folders["reservations"], budget.load(), rules.parse_acceptance(json.dumps(ACCEPTANCE).encode(), "acceptance.json"),
             candidate="fourth", configuration_digest="f" * 64, kit_commit="a" * 40, hypotrail_commit="b" * 40,
+            hypotrail_python="python", hypotrail_python_sha256=reservation_lines(folders)[0]["hypotrail_python_sha256"],
         )
     assert refusal.value.reason == budget.TOTAL_READINGS
 
@@ -291,7 +294,7 @@ def test_the_committed_null_threshold_refuses_a_local_reading_as_it_refuses_a_gi
     with pytest.raises(budget.BudgetRefused) as local:
         local_reservations.reserve(
             folders["reservations"], budget.load(), rules.parse_acceptance((ROOT / rules.ACCEPTANCE_FILE).read_bytes(), rules.ACCEPTANCE_FILE),
-            candidate="first", configuration_digest="c" * 64, kit_commit="a" * 40, hypotrail_commit="b" * 40,
+            candidate="first", configuration_digest="c" * 64, kit_commit="a" * 40, hypotrail_commit="b" * 40, hypotrail_python="python", hypotrail_python_sha256="d" * 64,
         )
     # GitHub mode, with the same acceptance.json committed: the reservation is refused at its place, with the same reason.
     history = tmp_path / "main-checkout"
@@ -415,3 +418,42 @@ def test_a_held_out_folder_the_reading_cannot_use_is_refused_before_a_place_is_s
     assert read() == 2
     assert reservation_lines(folders) == []
     assert not Path("published").exists()
+
+
+def wrapper(tmp_path: Path, name: str) -> Path:
+    """A stand-in for a Python 3.13 of the team's own, named by AGENTKIT_HYPOTRAIL_PYTHON: it runs the fake Hypotrail for `-m hypotrail`."""
+    path = tmp_path / name
+    path.write_text(f'#!/bin/sh\n# {name}\nshift 2\nexec "{sys.executable}" "{tmp_path / "fake-hypotrail.py"}" "$@"\n', encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def test_the_local_mode_follows_agentkit_hypotrail_python_and_pins_it_in_its_reservations(team, tmp_path, monkeypatch):
+    read, folders, _ = team
+    monkeypatch.undo()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AGENTKIT_PROCESS", raising=False)
+    first = wrapper(tmp_path, "python-a")
+    monkeypatch.setenv(conductor.HYPOTRAIL_PYTHON, str(first))
+    assert conductor.hypotrail_command()[0] == str(first)
+    assert read() == 0
+    [line] = reservation_lines(folders)
+    assert (line["hypotrail_python"], line["hypotrail_python_sha256"]) == (str(first), hashlib.sha256(first.read_bytes()).hexdigest())
+    review = json.loads(Path("published/review.json").read_text(encoding="utf-8"))
+    assert f";hypotrail_python={line['hypotrail_python_sha256']};" in review["source"]
+    # Another interpreter is refused: the first reservation pinned it.
+    monkeypatch.setenv(conductor.HYPOTRAIL_PYTHON, str(wrapper(tmp_path, "python-b")))
+    assert read("second", "out-second") == 8
+    assert len(reservation_lines(folders)) == 1
+    # An interpreter that cannot be read is invalid input, before anything is reserved.
+    monkeypatch.setenv(conductor.HYPOTRAIL_PYTHON, str(tmp_path / "no-such-python"))
+    assert read("second", "out-second") == 2
+    assert len(reservation_lines(folders)) == 1
+
+
+def test_the_github_mode_still_refuses_agentkit_hypotrail_python(team, monkeypatch, tmp_path):
+    _, folders, _ = team
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_WORKFLOW_REF", "chadlis/agentkit/.github/workflows/evaluator.yml@refs/heads/main")
+    monkeypatch.setenv(conductor.HYPOTRAIL_PYTHON, str(wrapper(tmp_path, "python-a")))
+    assert main(["evaluate", "--workload-dir", str(folders["held"] / WORKLOAD), "--candidate", "first", "--out", "published"]) == 2

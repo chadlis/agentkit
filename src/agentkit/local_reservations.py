@@ -15,7 +15,7 @@ from agentkit import budget, ledger, readings, rules
 from agentkit.conductor import CONFIGURATION
 
 RECORD = "reservations.local.jsonl"
-KEYS = ("number", "kind", "candidate", "configuration_digest", "acceptance_digest", "kit_commit", "hypotrail_commit", "time", "previous")
+KEYS = ("number", "kind", "candidate", "configuration_digest", "acceptance_digest", "kit_commit", "hypotrail_commit", "hypotrail_python", "hypotrail_python_sha256", "time", "previous")
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
@@ -46,6 +46,7 @@ def _well_formed(event, number: int, previous: str | None) -> bool:
         and readings.DIGEST.fullmatch(event["acceptance_digest"]) is not None
         and readings.COMMIT.fullmatch(event["kit_commit"]) is not None
         and readings.COMMIT.fullmatch(event["hypotrail_commit"]) is not None
+        and bool(event["hypotrail_python"]) and readings.DIGEST.fullmatch(event["hypotrail_python_sha256"]) is not None
         and TIME.fullmatch(event["time"]) is not None
     )
 
@@ -83,10 +84,11 @@ def _locked(file) -> None:
 def reserve(
     directory: Path, limits: budget.Budget, acceptance: rules.Acceptance, *,
     candidate: str, configuration_digest: str, kit_commit: str, hypotrail_commit: str,
+    hypotrail_python: str, hypotrail_python_sha256: str,
 ) -> Reservation:
     """Replays `directory/reservations.local.jsonl` and appends this reading's line, or raises `BudgetRefused` and appends nothing.
 
-    Refused (exit 8): an acceptance rule without a threshold, a budget that does not allow one reading per Candidate, a Candidate already reserved by name or Configuration digest, an acceptance rule other than the first reservation's, and a reading beyond the total. A budget without a total, a folder that is not one, and a broken chain are invalid input (exit 2)."""
+    Refused (exit 8): an acceptance rule without a threshold, a budget that does not allow one reading per Candidate, a Candidate already reserved by name or Configuration digest, an acceptance rule other than the first reservation's, a Hypotrail interpreter other than the first reservation's (by the SHA-256 of its file), and a reading beyond the total. A budget without a total, a folder that is not one, and a broken chain are invalid input (exit 2)."""
     if not directory.is_dir():
         raise readings.RecordError(f"--reservations-dir {directory} is not a directory: the team chooses and creates it")
     if not acceptance.fixed:
@@ -104,11 +106,13 @@ def reserve(
                 raise budget.BudgetRefused("held_out_readings", "this Candidate has already reserved its held-out reading")
             if events and events[0]["acceptance_digest"] != acceptance.digest:
                 raise budget.BudgetRefused("acceptance_changed", "the acceptance rule differs from the one of the first local reservation")
+            if events and events[0]["hypotrail_python_sha256"] != hypotrail_python_sha256:
+                raise budget.BudgetRefused("hypotrail_python_changed", "the Python that runs Hypotrail differs from the one of the first local reservation")
             if len(events) >= total:
                 raise budget.BudgetRefused(budget.TOTAL_READINGS, f"the {total} held-out readings are spent")
             number = len(events) + 1
             event = dict(zip(KEYS, (
-                number, "reserve", candidate, configuration_digest, acceptance.digest, kit_commit, hypotrail_commit, ledger.now(),
+                number, "reserve", candidate, configuration_digest, acceptance.digest, kit_commit, hypotrail_commit, hypotrail_python, hypotrail_python_sha256, ledger.now(),
                 head,
             ), strict=True))
             text = json.dumps(event, ensure_ascii=False)

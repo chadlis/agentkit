@@ -72,6 +72,6 @@ def proxy_source(repository: str, permit, job_run: str) -> str:
     )
 
 
-def local_proxy_source(repository: str, kit_commit: str, reading_id: str, configuration_digest: str, acceptance: Acceptance) -> str:
-    """The `source` of a local reading's proxy Decision: the line of `reservations.local.jsonl` that admitted it, the kit's commit, the Configuration it reserved and the acceptance rule in force."""
-    return f"{reading_id};kit={repository}@{kit_commit};configuration_digest={configuration_digest};acceptance={acceptance.rule}:{acceptance.digest}"
+def local_proxy_source(repository: str, kit_commit: str, reading_id: str, hypotrail_python_sha256: str, configuration_digest: str, acceptance: Acceptance) -> str:
+    """The `source` of a local reading's proxy Decision: the line of `reservations.local.jsonl` that admitted it, the kit's commit, the SHA-256 of the Python that ran Hypotrail, the Configuration it reserved and the acceptance rule in force."""
+    return f"{reading_id};kit={repository}@{kit_commit};hypotrail_python={hypotrail_python_sha256};configuration_digest={configuration_digest};acceptance={acceptance.rule}:{acceptance.digest}"

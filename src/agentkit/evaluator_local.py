@@ -2,8 +2,11 @@
 
 It is a guard in code, not a wall, and it says so. It reads one frozen Configuration, a scripted fixture, on the held-out Partition of a folder given by path outside the repository. Before it reads a Case it appends its reservation to `reservations.local.jsonl` in a folder the team chooses (`agentkit.local_reservations`): one reading per Candidate, the total of `budget.json`, and a reservation spent even when the reading fails. The harness's pairs and answers, the export and Hypotrail's Study live in a temporary directory inside the team's held-out working folder (`--work-dir`), deleted when the reading ends, on an error or SIGTERM too; SIGKILL leaves it there. Three files leave the working folder: `aggregate.json` (`kit-aggregate/1`), `review.json` (`agent-evaluation-review/1`) and `reading.jsonl`, none of which holds a (Case, answer) pair. The verdict is one proxy Decision under `acceptance.json` of the working directory, as the job's; the process is marked `evaluator`, so it never writes a person's words.
 
+Unlike the job, it follows `AGENTKIT_HYPOTRAIL_PYTHON`, since a team on Python 3.12 runs the pinned Hypotrail under a Python 3.13 of its own: the reservation records that interpreter's path and the SHA-256 of its file, the first reservation pins it, and the review's source names its digest.
+
 The GitHub mode (`agentkit.evaluator_job`) is unchanged: the twin's held-out set is refused here (exit 9), and read by the evaluator job only."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -12,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from agentkit import budget, decisions, evaluator, evaluator_job, local_reservations, readings, rules, stops
+from agentkit import budget, conductor, decisions, evaluator, evaluator_job, local_reservations, readings, rules, stops
 from agentkit.adapters.scripted import FixtureError, ScriptedAdapter
 from agentkit.cases import WorkloadError, read_cases
 from agentkit.conductor import CONFIGURATION, HypotrailFailed
@@ -68,6 +71,16 @@ def kit_source() -> tuple[str, str]:
     if readings.COMMIT.fullmatch(pin) is None:
         raise WorkloadError("the kit's hypotrail.pin names no 40-hex commit: the report names the Hypotrail it is pinned to")
     return commit, pin
+
+
+def hypotrail_python() -> tuple[str, str]:
+    """The Python that runs Hypotrail (`AGENTKIT_HYPOTRAIL_PYTHON`, which the local mode follows, or the kit's own) and the SHA-256 of its file, as the local reservation pins them. The digest names the interpreter's file, not the Hypotrail installed for it."""
+    path = conductor.hypotrail_command()[0]
+    try:
+        digest = hashlib.sha256(Path(path).resolve(strict=True).read_bytes()).hexdigest()
+    except OSError:
+        raise WorkloadError(f"the Python that runs Hypotrail, {path}, cannot be read: set {conductor.HYPOTRAIL_PYTHON} to a Python with the pinned Hypotrail") from None
+    return path, digest
 
 
 def acceptance() -> rules.Acceptance:
@@ -131,6 +144,7 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
     Invalid input (exit 2) and the twin's Workload (`HeldOutRefused`, exit 9) are refused before anything is written. An open stop (exit 5) and a refusal of the local reservations (`BudgetRefused`, exit 8) append nothing. Once reserved, any error, SIGINT or SIGTERM leaves the reservation spent and `reading.jsonl` `failed`: a failing Hypotrail command raises `HypotrailFailed`, any other error `ReadingFailed`, named by its type only."""
     check(workload_dir, candidate, out, work_dir, reservations_dir)
     kit_commit, hypotrail_commit = kit_source()
+    interpreter, interpreter_digest = hypotrail_python()
     with evaluator.local_entry_point():
         limits = budget.load()
         rule = acceptance()
@@ -146,7 +160,7 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
         _readable(workload_dir, out)
         reservation = local_reservations.reserve(
             reservations_dir, limits, rule, candidate=candidate, configuration_digest=configuration,
-            kit_commit=kit_commit, hypotrail_commit=hypotrail_commit,
+            kit_commit=kit_commit, hypotrail_commit=hypotrail_commit, hypotrail_python=interpreter, hypotrail_python_sha256=interpreter_digest,
         )
         reading_id = reservation.reading_id
         readings.write(out, candidate, configuration, kit_commit, reading_id, "failed", local=True)
@@ -162,7 +176,7 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
             for name in TEMPORARY_VARIABLES:
                 os.environ[name] = str(work / "tmp")
             tempfile.tempdir = str(work / "tmp")
-            source = rules.local_proxy_source(decisions.KIT, kit_commit, reading_id, configuration, rule)
+            source = rules.local_proxy_source(decisions.KIT, kit_commit, reading_id, interpreter_digest, configuration, rule)
             counts, hypotrail, review = evaluator_job.study_reading(workload_dir, adapter, work, f"local-{reservation.number}", rule, source, candidate)
             aggregate = {
                 "schema_version": evaluator_job.SCHEMA_VERSION,

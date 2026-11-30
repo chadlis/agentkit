@@ -10,7 +10,7 @@ from pathlib import Path
 
 import jsonschema
 
-from agentkit import local_reservations
+from agentkit import conductor, local_reservations
 from conftest import ACCEPTANCE
 from test_conduct import files_holding
 from test_dev_end_to_end import ROOT, agentkit_command, hypotrail_command, kit_clone
@@ -76,6 +76,9 @@ def test_a_local_reading_of_a_team_folder_is_assessed_and_decided_by_the_pinned_
     assert review["source"].startswith("local:reservations.local.jsonl#1@")
     [line] = json_lines(folders["reservations"] / local_reservations.RECORD)
     assert line["candidate"] == CANDIDATE
+    # The Python that ran Hypotrail, AGENTKIT_HYPOTRAIL_PYTHON on a kit under 3.12, is recorded and named in the review.
+    assert line["hypotrail_python"] == conductor.hypotrail_command()[0]
+    assert f";hypotrail_python={line['hypotrail_python_sha256']};" in review["source"]
     # No pair outside the working folder: not in the published files, the reservations, nor anything the reading wrote in the kit's clone.
     needles = held_out_texts(workload_dir) + answers
     written = [*out.iterdir(), *folders["reservations"].iterdir(), *kit_files(work)]
