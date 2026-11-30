@@ -148,7 +148,7 @@ def test_an_external_assistants_non_sql_tools_are_recorded_as_generic_entries_an
     assert [step["kind"] for step in steps] == ["tool_call", "tool_result"] * 3
     assert [step["function"] for step in steps if step["kind"] == "tool_call"] == ["plan", "resolve_identifier", "search"]
     assert trace.entries(steps) == stored
-    assert lines["D01"]["settings"].keys() == {"adapter", "form", "producer", "target_sha256"}
+    assert lines["D01"]["settings"].keys() == {"adapter", "form", "producer", "target_sha256", "history_source"}
 
 
 def test_an_external_run_in_hash_mode_keeps_no_result_content_in_the_ledger_or_the_export(external_workload, tmp_path):

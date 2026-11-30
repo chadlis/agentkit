@@ -1,8 +1,11 @@
 """The `live` adapter: asks an Anthropic model each Case's question, opt-in and bounded (`docs/design.md`, section 5).
 
+Each call sends the Workload's `external` system text, then the Case's frozen history, its turns in order, then the question (`docs/design.md`, section 2.5); its lines declare the Configuration `external` and `history_source` `scripted`, and each line's metadata says whether its Case had a history.
+
 It needs `--live`, a key in `AGENTKIT_ANTHROPIC_API_KEY` and, in `budget.json`, a price for its model or an unpriced entry that caps it, and checks the ceiling of the invocation before each attempt, a retry included. Tests replace `AnthropicClient` (or `urllib.request.urlopen` under it); none holds a real key."""
 
 import email.utils
+import hashlib
 import http.client
 import json
 import math
@@ -21,10 +24,12 @@ from time import monotonic
 from agentkit.adapters import RunStopped
 from agentkit.adapters.scripted import Answer
 from agentkit.budget import DURATION_CEILING, Allowance, Ceiling, CeilingReached, Price, Terms
-from agentkit.cases import Case, WorkloadError
+from agentkit.cases import SCRIPTED, Case, WorkloadError, configuration_text, history_source
 
 NAME = "live"
 ORIGIN = "external_run"
+# The Workload's Configuration whose system text `live` sends, as `live-tools` does with its own (`agent.LIVE_CONFIGURATION`).
+CONFIGURATION = "external"
 KEY_VARIABLE = "AGENTKIT_ANTHROPIC_API_KEY"
 # A key is sent in a header: printable ASCII, no white space.
 KEY_FORM = re.compile(r"[\x21-\x7e]+")
@@ -181,8 +186,31 @@ class AnthropicClient:
 
         return parse_reply(within_deadline(attempt, min(seconds, DEADLINE_SECONDS)))
 
-    def complete(self, model: str, prompt: str, max_tokens: int) -> Completion:
-        return self.send({"model": model, "max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]})
+    def complete(self, model: str, prompt: str, max_tokens: int, system: str | None = None, history: tuple = ()) -> Completion:
+        """One call: the system text when given, then the `history` messages in order, then `prompt` as the last user message."""
+        body = {"model": model, "max_tokens": max_tokens}
+        if system is not None:
+            body["system"] = system
+        return self.send(body | {"messages": [*history, {"role": "user", "content": prompt}]})
+
+
+def history_messages(case: Case) -> list[dict]:
+    """The Case's frozen history as Messages API messages, in order; none for a Case without a history. Only the turns' role and text: never their source, never a Reference."""
+    return [{"role": turn.role, "content": turn.text} for turn in case.history]
+
+
+def request_bound(system: str, case: Case) -> int:
+    """The input tokens of a call bounded before it is made: the UTF-8 length of the system text, of every history turn and of the question, each with its framing."""
+    texts = [system, *(turn.text for turn in case.history), case.question]
+    return sum(len(text.encode("utf-8")) for text in texts) + FRAMING_TOKENS * len(texts)
+
+
+def with_history(fields: dict | None, case: Case) -> dict | None:
+    """`fields` whose metadata says what history the line's Case was sent: `history_source` (`scripted` or `none`) and `history_turns`."""
+    if fields is None:
+        return None
+    metadata = fields.get("metadata") if isinstance(fields.get("metadata"), dict) else {}
+    return fields | {"metadata": metadata | {"history_source": history_source(case), "history_turns": len(case.history)}}
 
 
 def check_request(*, live: bool, model: str | None, environ, what: str = "the live adapter") -> str:
@@ -199,10 +227,10 @@ def check_request(*, live: bool, model: str | None, environ, what: str = "the li
     return key
 
 
-def build(*, live: bool, model: str | None, environ) -> "LiveAdapter":
-    """The adapter, or `LiveRefused` before any call. The harness binds it to the budget's terms for its model before its first call."""
+def build(*, live: bool, model: str | None, environ, workload_dir) -> "LiveAdapter":
+    """The adapter, or `LiveRefused` (or `WorkloadError` for a Workload without an `external` system text) before any call. The harness binds it to the budget's terms for its model before its first call."""
     key = check_request(live=live, model=model, environ=environ)
-    return LiveAdapter(model, AnthropicClient(key))
+    return LiveAdapter(model, AnthropicClient(key), configuration_text(workload_dir, CONFIGURATION))
 
 
 def unpriced_fields(fields: dict | None) -> dict | None:
@@ -456,9 +484,10 @@ class LiveAdapter:
     name = NAME
     is_live = True
 
-    def __init__(self, model: str, client):
-        self.settings = {"model": model}
-        self._model, self._client = model, client
+    def __init__(self, model: str, client, system: str):
+        # The Configuration `external` of the Workload (owner decision 3 of PR 6), and the history policy: a follow-up Case's frozen history is sent.
+        self.settings = {"model": model, "configuration": CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest(), "history_source": SCRIPTED}
+        self._model, self._client, self._system = model, client, system
         # By its model id only (`budget.MODEL_ADAPTERS`).
         self.budget_names = (model,)
         self.meter: Meter | None = None
@@ -468,19 +497,20 @@ class LiveAdapter:
         self.meter = Meter.under(self._model, terms)
 
     def answer(self, case: Case, repeat: int) -> Answer:
-        if self.meter.priced:
-            return self._answer(case, repeat)
         try:
             answer = self._answer(case, repeat)
         except RunStopped as stopped:
-            stopped.fields = unpriced_fields(stopped.fields)
+            stopped.fields = with_history(stopped.fields if self.meter.priced else unpriced_fields(stopped.fields), case)
             raise
-        return Answer(fields=unpriced_fields(answer.fields))
+        return Answer(fields=with_history(answer.fields if self.meter.priced else unpriced_fields(answer.fields), case))
 
     def _answer(self, case: Case, repeat: int) -> Answer:
         """One answer, after at most `MAX_ATTEMPTS` attempts. A reply the kit cannot use as an answer (cut, empty, refused) is a `failed` answer and the run goes on; a provider that keeps failing or refuses the request, or a reply that is not the API's, stops the run with a `failed` line."""
-        input_bound = len(case.question.encode("utf-8")) + FRAMING_TOKENS
-        call = self.meter.attempt(lambda max_tokens: self._client.complete(self._model, case.question, max_tokens), input_bound, case.case_id)
+        history = history_messages(case)
+        input_bound = request_bound(self._system, case)
+        call = self.meter.attempt(
+            lambda max_tokens: self._client.complete(self._model, case.question, max_tokens, system=self._system, history=tuple(history)), input_bound, case.case_id,
+        )
         completion = call.completion
         usage = {self._model: {"tokens": call.tokens, "latency_seconds": call.latency_seconds, "cost_usd": call.cost_usd}}
         metadata = {"attempts": call.attempts, "charged_tokens": call.charged_tokens, "charged_usd": call.charged_usd, "elapsed_seconds": call.elapsed_seconds}

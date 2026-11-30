@@ -144,7 +144,7 @@ def _start(args: argparse.Namespace) -> str:
     elif args.adapter == live.NAME:
         if args.fixture is not None:
             raise WorkloadError("--fixture is for the scripted adapter")
-        adapter = live.build(live=args.live, model=args.model, environ=os.environ)
+        adapter = live.build(live=args.live, model=args.model, environ=os.environ, workload_dir=args.workload_dir)
     else:
         if args.fixture is None or args.model is not None or args.live:
             raise WorkloadError("the scripted adapter needs --fixture, and takes neither --model nor --live")

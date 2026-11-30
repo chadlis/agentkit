@@ -24,7 +24,7 @@ def read_export(out: Path) -> tuple[list[dict], dict]:
 def write_workload(directory: Path, fixture_rows: list[dict] | None = None) -> Path:
     """A Workload of 5 dev Cases, C1 to C5, and, when given, the fixture `answers-test.jsonl`, written by the test."""
     directory.mkdir()
-    (directory / "workload.json").write_text(json.dumps({"cases": {"dev": "cases-dev.jsonl"}}), encoding="utf-8")
+    (directory / "workload.json").write_text(json.dumps({"cases": {"dev": "cases-dev.jsonl"}, "configurations": {"external": {"system_text": "You are a data assistant, for the test."}}}), encoding="utf-8")
     rows = [{"case_id": f"C{number}", "question": f"Question {number}?", "group": "g", "family": "f"} for number in range(1, 6)]
     (directory / "cases-dev.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     if fixture_rows is not None:

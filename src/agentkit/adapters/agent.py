@@ -14,7 +14,7 @@ from agentkit import trace
 from agentkit.adapters import RunStopped, live, sql_tool
 from agentkit.adapters.scripted import Answer, FixtureError
 from agentkit.budget import CeilingReached, Terms
-from agentkit.cases import Case, WorkloadError, read_cases, read_json_lines
+from agentkit.cases import SCRIPTED, Case, WorkloadError, check_declared_history, read_cases, read_json_lines
 
 __all__ = ["Limits", "build_live", "build_scripted", "check_database", "read_cases"]
 
@@ -121,7 +121,8 @@ class Episode:
 
     def __init__(self, case: Case, repeat: int, limits: Limits):
         self.case, self.repeat, self.limits = case, repeat, limits
-        self.messages: list[dict] = [{"role": "user", "content": case.question}]
+        # The Case's frozen history, in order, then its question (`docs/design.md`, section 2.5).
+        self.messages: list[dict] = [*live.history_messages(case), {"role": "user", "content": case.question}]
         self.steps: list[dict] = []
         self.turns = 0
         self.tool_calls = 0
@@ -255,6 +256,15 @@ class ToolAgent:
         return reason
 
     def answer(self, case: Case, repeat: int) -> Answer | None:
+        """The Episode's answer, each line's metadata saying what history its Case was sent (`live.with_history`)."""
+        try:
+            answer = self._episode(case, repeat)
+        except RunStopped as stopped:
+            stopped.fields = live.with_history(stopped.fields, case)
+            raise
+        return None if answer is None else Answer(fields=live.with_history(answer.fields, case))
+
+    def _episode(self, case: Case, repeat: int) -> Answer | None:
         episode = Episode(case, repeat, self._limits)
         while True:
             try:
@@ -350,8 +360,13 @@ class ScriptedToolAgent(ToolAgent):
     def __init__(self, script: Path, database: Path, dataset_id: str, limits: Limits, traces: trace.Options = trace.Options()):
         super().__init__(database, dataset_id, limits, traces=traces)
         self._turns, declared = read_script(script)
-        if declared is not None:
-            self.settings = declared | self.settings
+        # The loop holds a follow-up Case's history before its question; a script may declare otherwise, and is then held to it (`check_cases`).
+        self.settings = {"history_source": SCRIPTED} | (declared or {}) | self.settings
+        self._script = script
+
+    def check_cases(self, cases: list[Case]) -> None:
+        """A script that declares `history_source` `none` holds no line for a Case with a history."""
+        check_declared_history(self.settings.get("history_source"), cases, lambda case_id: any(key[0] == case_id for key in self._turns), str(self._script))
 
     def _ask(self, episode: Episode, max_tokens: int) -> Turn:
         turns = self._turns[(episode.case.case_id, episode.repeat)]
@@ -386,7 +401,7 @@ class LiveToolAgent(ToolAgent):
 
     def __init__(self, model: str, client, system: str, database: Path, dataset_id: str, limits: Limits, traces: trace.Options = trace.Options()):
         super().__init__(database, dataset_id, limits, traces=traces)
-        self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()} | self.settings
+        self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest(), "history_source": SCRIPTED} | self.settings
         self._model, self._client, self._system = model, client, system
         # By its model id only (`budget.MODEL_ADAPTERS`).
         self.budget_names = (model,)

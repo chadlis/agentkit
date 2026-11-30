@@ -14,6 +14,8 @@ from test_budget import write_budget
 
 MODEL = "claude-fake-model"
 KEY_VARIABLE = "AGENTKIT_ANTHROPIC_API_KEY"
+# The `external` system text of the test Workloads, which `live` sends before every question.
+SYSTEM_TEXT = "You are a data assistant, for the test."
 PRICE = {"input_usd_per_mtok": 1.0, "output_usd_per_mtok": 5.0, "as_of": "2026-11-26", "source": "a pricing page, for the test"}
 
 
@@ -25,8 +27,8 @@ class FakeClient:
     def __init__(self, key: str):
         self.key = key
 
-    def complete(self, model: str, prompt: str, max_tokens: int):
-        FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
+    def complete(self, model: str, prompt: str, max_tokens: int, system: str | None = None, history: tuple = ()):
+        FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens, "system": system, "history": list(history)})
         return live.Completion(f"an answer to: {prompt}", 10, 20, "end_turn")
 
 
@@ -42,7 +44,7 @@ def five_cases(tmp_path) -> Path:
     """A Workload of 5 dev Cases, written by the test."""
     directory = tmp_path / "five"
     directory.mkdir()
-    (directory / "workload.json").write_text(json.dumps({"cases": {"dev": "cases-dev.jsonl"}}), encoding="utf-8")
+    (directory / "workload.json").write_text(json.dumps({"cases": {"dev": "cases-dev.jsonl"}, "configurations": {"external": {"system_text": SYSTEM_TEXT}}}), encoding="utf-8")
     rows = [{"case_id": f"C{number}", "question": f"Question {number}?", "group": "g", "family": "f"} for number in range(1, 6)]
     (directory / "cases-dev.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     return directory
@@ -77,13 +79,13 @@ def test_a_ceiling_of_3_calls_on_5_cases_makes_exactly_3_calls_and_exports_3_pro
 
 
 def test_a_spend_ceiling_bounds_the_output_tokens_of_a_call_and_stops_the_run_with_cost_ceiling(five_cases, fake_client, monkeypatch):
-    # Each fake call costs 10 x 1 + 20 x 5 = 110 USD per million tokens: 0.00011 USD.
-    write_budget(live={"calls": 5, "tokens": 100000, "usd": 0.00025}, prices={MODEL: PRICE})
+    # Each fake call costs 10 x 1 + 20 x 5 = 110 USD per million tokens: 0.00011 USD. Before each call, its input bound (the system text and the question) is reserved at 1.25 x the input price.
+    write_budget(live={"calls": 5, "tokens": 100000, "usd": 0.0003}, prices={MODEL: PRICE})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
     assert live_run(five_cases, "--live") == 8
     [record] = read_records()
     assert (record["status"], record["reason"]) == ("failed", "cost_ceiling")
-    assert [call["max_tokens"] * PRICE["output_usd_per_mtok"] / 1e6 <= 0.00025 for call in fake_client] == [True] * len(fake_client)
+    assert [call["max_tokens"] * PRICE["output_usd_per_mtok"] / 1e6 <= 0.0003 for call in fake_client] == [True] * len(fake_client)
     assert len(fake_client) == 2
 
 
@@ -115,11 +117,11 @@ def test_a_price_that_is_not_positive_is_refused_before_any_call(five_cases, fak
 class FailingOnSecondCall(FakeClient):
     """Answers the first call, then fails with a client error, which is not retried (`test_live_hardening.py` covers the retries)."""
 
-    def complete(self, model, prompt, max_tokens):
+    def complete(self, model, prompt, max_tokens, system=None, history=()):
         if len(FakeClient.calls) == 1:
-            FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
+            FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens, "system": system, "history": list(history)})
             raise urllib.error.HTTPError(live.MESSAGES_URL, 400, "Bad Request", None, None)
-        return super().complete(model, prompt, max_tokens)
+        return super().complete(model, prompt, max_tokens, system, history)
 
 
 def test_a_provider_error_writes_a_failed_line_and_closes_the_run_failed_with_its_reason(five_cases, fake_client, monkeypatch, tmp_path):

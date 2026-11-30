@@ -289,7 +289,7 @@ class FakeAnthropic:
     def __init__(self, clock: list[float]):
         self.clock, self.calls = clock, 0
 
-    def complete(self, model: str, prompt: str, max_tokens: int):
+    def complete(self, model: str, prompt: str, max_tokens: int, system: str | None = None, history: tuple = ()):
         self.calls += 1
         self.clock[0] += 1.0
         return live.Completion(f"An answer to: {prompt}", 10, 20, "end_turn")
@@ -309,7 +309,7 @@ def test_an_unpriced_export_stopped_at_a_cap_is_imported_by_hypotrail_with_unkno
     hypotrail = hypotrail_command()
     workload = json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))
     commands = Commands(tmp_path, workload_dir / workload["references"])
-    run_id = harness.run(workload_dir, "dev", live.LiveAdapter(model, client))
+    run_id = harness.run(workload_dir, "dev", live.LiveAdapter(model, client, live.configuration_text(workload_dir, live.CONFIGURATION)))
     assert client.calls == 5
     out = tmp_path / "export"
     result = commands.run([*agentkit_command(), "export", "--run", run_id, "--out", str(out)], "agentkit-export")

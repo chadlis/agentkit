@@ -19,9 +19,9 @@ from inspect_ai.tool import Tool, ToolCall, tool
 from inspect_ai.util import TokenLimit
 
 from agentkit import ledger, trace
-from agentkit.adapters import agent, sql_tool
+from agentkit.adapters import agent, live, sql_tool
 from agentkit.adapters.scripted import Answer
-from agentkit.cases import Case
+from agentkit.cases import SCRIPTED, Case, check_declared_history
 
 NAME = agent.INSPECT_NAME
 MODEL = "mockllm/model"
@@ -94,11 +94,17 @@ class InspectToolAgent:
     def __init__(self, script: Path, database: Path, dataset_id: str, limits: agent.Limits, traces: trace.Options = trace.Options()):
         self._database, self._limits, self._traces = Path(database).resolve(), limits, traces
         self._turns, declared = agent.read_script(script)
-        self.settings = (declared or {}) | {"data_snapshot": dataset_id, "tools": agent.TOOLS} | _settings(limits) | traces.settings()
+        # As `scripted-tools`: the sample's input holds a follow-up Case's history before its question, unless the script declares otherwise and is held to it (`check_cases`).
+        self.settings = {"history_source": SCRIPTED} | (declared or {}) | {"data_snapshot": dataset_id, "tools": agent.TOOLS} | _settings(limits) | traces.settings()
+        self._script = script
 
-    def _model(self, turns: list[dict], exhausted: dict):
+    def check_cases(self, cases: list[Case]) -> None:
+        check_declared_history(self.settings.get("history_source"), cases, lambda case_id: any(key[0] == case_id for key in self._turns), str(self._script))
+
+    def _model(self, turns: list[dict], exhausted: dict, history_turns: int = 0):
         def play(messages, tools, tool_choice, config) -> ModelOutput:
-            played = sum(message.role == "assistant" for message in messages)
+            # The assistant turns of the Case's history are input, not turns the script played.
+            played = sum(message.role == "assistant" for message in messages) - history_turns
             if played >= len(turns):
                 exhausted["yes"] = True
                 raise ScriptExhausted("the script holds no further model turn")
@@ -120,8 +126,10 @@ class InspectToolAgent:
             return None
         exhausted = {"yes": False}
         limits = self._limits
+        # The Case's frozen history, in order, then its question: Inspect's sample input is a list of messages.
+        history = [ChatMessageUser(content=turn.text) if turn.role == "user" else ChatMessageAssistant(content=turn.text) for turn in case.history]
         task = Task(
-            dataset=MemoryDataset([Sample(id=case.case_id, input=[ChatMessageUser(content=case.question)])], name=NAME),
+            dataset=MemoryDataset([Sample(id=case.case_id, input=[*history, ChatMessageUser(content=case.question)])], name=NAME),
             solver=[use_tools(_tools(self._database, case, repeat)), generate()],
             name=f"agentkit_{NAME.replace('-', '_')}",
             metadata={"case_id": case.case_id, "repeat": repeat},
@@ -129,22 +137,22 @@ class InspectToolAgent:
         )
         log_dir = Path.cwd() / LOG_DIR
         [log] = inspect_eval(
-            task, model=self._model(turns, exhausted), log_dir=str(log_dir), display="none",
+            task, model=self._model(turns, exhausted, sum(turn.role == "assistant" for turn in case.history)), log_dir=str(log_dir), display="none",
             turn_limit=limits.model_turns, time_limit=limits.time_seconds,
             token_limit=TokenLimit(tokens=limits.output_token_budget, type="output"),
             max_tokens=limits.max_output_tokens, parallel_tool_calls=False,
             max_samples=1, max_tasks=1, max_connections=1, retry_on_error=0, task_retry_attempts=0, max_retries=0, cache=False,
         )
-        return Answer(fields=project(log.location, exhausted["yes"], self._traces))
+        return Answer(fields=live.with_history(project(log.location, exhausted["yes"], self._traces, len(case.history)), case))
 
 
-def project(location: str, exhausted: bool = False, traces: trace.Options = trace.Options()) -> dict:
-    """The answer's fields from the Inspect log at `location`, read through Inspect's log API: its one sample's steps, status and reason as Hypotrail's projection gives them; `script_exhausted` for a sample that errored because the script had no further turn."""
+def project(location: str, exhausted: bool = False, traces: trace.Options = trace.Options(), history_turns: int = 0) -> dict:
+    """The answer's fields from the Inspect log at `location`, read through Inspect's log API: its one sample's steps, status and reason as Hypotrail's projection gives them; `script_exhausted` for a sample that errored because the script had no further turn. The first `history_turns` messages, the Case's history, are input and give no step."""
     log = read_eval_log(location)
     [sample] = log.samples
     stop_reasons = [event.output.choices[0].stop_reason for event in sample.events or [] if event.event == "model" and event.output is not None and event.output.choices]
     durations = {event.id: None if event.working_time is None else round(event.working_time * 1000, 3) for event in sample.events or [] if event.event == "tool"}
-    steps = _steps(sample.messages, stop_reasons, durations, traces)
+    steps = _steps(sample.messages[history_turns:], stop_reasons, durations, traces)
     final = next((step["text"] for step in steps if step["kind"] == "final_answer"), None)
     status, reason = "produced", None
     if sample.error is not None:

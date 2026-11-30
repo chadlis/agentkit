@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentkit.cases import Case, WorkloadError, read_json_lines
+from agentkit.cases import Case, WorkloadError, check_declared_history, read_json_lines
 
 NAME = "scripted"
 ORIGIN = "authored_fixture"
@@ -44,6 +44,12 @@ class ScriptedAdapter:
             raise WorkloadError(f"{fixture}: the lines do not declare the same settings")
         # The run's settings are the ones the fixture declares for every line.
         self.settings: dict | None = settings[0] if settings else None
+        self._fixture = fixture
+
+    def check_cases(self, cases: list[Case]) -> None:
+        """The fixture's declared `history_source` against the Cases it replays: `none` holds no answer for a follow-up Case. A fixture that declares none is replayed as it is: the kit cannot know what an authored answer saw."""
+        declared = (self.settings or {}).get("history_source") if isinstance(self.settings, dict) else None
+        check_declared_history(declared, cases, lambda case_id: any(key[0] == case_id for key in self._answers), str(self._fixture))
 
     def answer(self, case: Case, repeat: int) -> Answer | None:
         """The fixture's answer for (Case, Repeat), or None when the fixture holds none."""

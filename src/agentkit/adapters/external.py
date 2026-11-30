@@ -28,7 +28,7 @@ from agentkit import trace
 from agentkit.adapters import live
 from agentkit.adapters.scripted import Answer
 from agentkit.budget import Allowance, CeilingReached, Terms
-from agentkit.cases import Case, WorkloadError
+from agentkit.cases import SCRIPTED, Case, Turn, WorkloadError
 
 NAME = "external"
 ORIGIN = live.ORIGIN
@@ -85,22 +85,23 @@ def sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def history(case) -> list[dict]:
-    """The Case's history turns, `{role, text}`, in order; none until the Workload's history is read (`docs/design.md`, section 2.5)."""
+def history(case: Case) -> list[dict]:
+    """The Case's frozen history, `{role, text}` turns in order, as `cases.py` read it from the Workload (`docs/design.md`, section 2.5); empty for a Case without one. Only each turn's role and text: never its source, never a Reference."""
     turns = []
-    for turn in getattr(case, "history", ()) or ():
-        if not isinstance(turn, dict) or turn.get("role") not in ROLES or not isinstance(turn.get("text"), str):
+    for turn in case.history:
+        if not isinstance(turn, Turn) or turn.role not in ROLES or not isinstance(turn.text, str):
             raise WorkloadError(f"{case.case_id}: a history turn is {{role: user or assistant, text}}")
-        turns.append({"role": turn["role"], "text": turn["text"]})
+        turns.append({"role": turn.role, "text": turn.text})
     return turns
 
 
 def build_request(case: Case, repeat: int, settings: dict, configuration: str | None = None, system_text: str | None = None) -> dict:
     """The `agent-call/1` request for (Case, Repeat): built from the Case's id, question and history only, so that no Reference can reach it."""
-    request = {"schema_version": AGENT_CALL, "case_id": case.case_id, "repeat": repeat, "question": case.question, "history": history(case)}
+    request = {"schema_version": AGENT_CALL, "case_id": case.case_id, "repeat": repeat}
     if configuration is not None:
         request |= {"configuration": configuration, "system_text": system_text}
-    return request | {"settings": dict(settings)}
+    # Written in the order the assistant is to read them: the system text, the history, then the question.
+    return request | {"history": history(case), "question": case.question, "settings": dict(settings)}
 
 
 def _count(value) -> bool:
@@ -377,7 +378,7 @@ class ExternalAdapter:
         self._assistant, self._timeout = assistant, float(timeout)
         self._configuration, self._system_text = configuration, system_text
         # What the export declares: the adapter, its form, the producer, and the SHA-256 of the command, URL or module:Class, never the text itself.
-        self.settings = {"adapter": NAME, "form": assistant.form, "producer": assistant.producer, "target_sha256": sha256(assistant.target)}
+        self.settings = {"adapter": NAME, "form": assistant.form, "producer": assistant.producer, "target_sha256": sha256(assistant.target), "history_source": SCRIPTED}
         if configuration is not None:
             self.settings |= {"configuration": configuration, "system_text_sha256": sha256(system_text)}
         self._traces = traces
@@ -400,7 +401,10 @@ class ExternalAdapter:
             self.allowance.spend(tokens=None)
 
     def answer(self, case: Case, repeat: int) -> Answer:
-        """One call, counted before it is made; its reply, or a `failed` line. Raises `CeilingReached` only before a call, which leaves the pair `missing`."""
+        """One call, counted before it is made; its reply, or a `failed` line, whose metadata says what history its Case was sent. Raises `CeilingReached` only before a call, which leaves the pair `missing`."""
+        return Answer(fields=live.with_history(self._answer(case, repeat).fields, case))
+
+    def _answer(self, case: Case, repeat: int) -> Answer:
         self._check()
         request = build_request(case, repeat, self.settings, self._configuration, self._system_text)
         seconds = self._timeout
