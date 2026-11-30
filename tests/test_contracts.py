@@ -11,7 +11,7 @@ from contract_formats import FORMATS
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS = ROOT / "contracts"
 SCHEMAS = sorted(CONTRACTS.glob("*/*.schema.json"))
-OWNED = ("kit-decision-1", "kit-aggregate-1", "kit-status-1", "agent-evaluation-review-1")
+OWNED = ("kit-decision-1", "kit-aggregate-1", "kit-status-1", "agent-evaluation-review-1", "agent-call-1")
 
 
 def load(path):
@@ -103,6 +103,18 @@ def test_the_report_and_status_examples_are_accepted_and_each_refused_document_i
     for name in accepted:
         assert not list(checker.iter_errors(load(CONTRACTS / directory / "examples" / name))), name
     refused = lines(CONTRACTS / directory / "examples" / "refused.jsonl")
+    assert refused
+    for case in refused:
+        assert list(checker.iter_errors(case["document"])), case["case"]
+
+
+@pytest.mark.parametrize("kind", ["request", "response"])
+def test_the_agent_call_examples_are_accepted_and_each_refused_document_is_refused(kind):
+    checker = validator("agent-call-1", f"{kind}.schema.json")
+    examples = CONTRACTS / "agent-call-1" / "examples"
+    accepted = lines(examples / f"{kind}s.jsonl")
+    assert accepted and all(not list(checker.iter_errors(document)) for document in accepted)
+    refused = lines(examples / f"refused-{kind}s.jsonl")
     assert refused
     for case in refused:
         assert list(checker.iter_errors(case["document"])), case["case"]

@@ -1,0 +1,10 @@
+{"case": "missing-status", "why": "observation_status is required", "document": {"raw_answer": "A"}}
+{"case": "missing-status-value", "why": "an assistant answers produced or failed; missing is the kit's", "document": {"observation_status": "missing"}}
+{"case": "produced-without-answer", "why": "a produced reply holds its raw_answer", "document": {"observation_status": "produced"}}
+{"case": "failed-without-reason", "why": "a failed reply says why", "document": {"observation_status": "failed"}}
+{"case": "failed-with-answer", "why": "a failed reply holds no raw_answer", "document": {"observation_status": "failed", "failure_reason": "x", "raw_answer": "A"}}
+{"case": "negative-tokens", "why": "a token count is a non-negative integer or null", "document": {"observation_status": "produced", "raw_answer": "A", "usage": {"calls": 1, "input_tokens": -1, "output_tokens": 0}}}
+{"case": "usage-without-calls", "why": "usage names its calls, input_tokens and output_tokens, null when unknown", "document": {"observation_status": "produced", "raw_answer": "A", "usage": {"input_tokens": 1, "output_tokens": 1}}}
+{"case": "trace-step-without-kind", "why": "each trace step is an object with a kind, as agent-answers/1 requires (PR 5 formalises the steps)", "document": {"observation_status": "produced", "raw_answer": "A", "trace": [{"tool": "search"}]}}
+{"case": "nested-settings", "why": "settings is a flat object", "document": {"observation_status": "produced", "raw_answer": "A", "settings": {"model": {"id": "m"}}}}
+{"case": "unknown-key", "why": "any other key is refused", "document": {"observation_status": "produced", "raw_answer": "A", "outcome": "answered"}}

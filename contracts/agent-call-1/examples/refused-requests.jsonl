@@ -1,0 +1,4 @@
+{"case": "reference-key", "why": "a request has no place for a Reference: any other key is refused", "document": {"schema_version": "agent-call/1", "case_id": "D01", "repeat": 0, "question": "Q", "history": [], "settings": {}, "reference_text": "Customer 12."}}
+{"case": "system-text-without-configuration", "why": "a system text is sent with the Configuration that declares it", "document": {"schema_version": "agent-call/1", "case_id": "D01", "repeat": 0, "question": "Q", "history": [], "settings": {}, "system_text": "S"}}
+{"case": "unknown-role", "why": "a history turn is a user or an assistant turn", "document": {"schema_version": "agent-call/1", "case_id": "D01", "repeat": 0, "question": "Q", "history": [{"role": "system", "text": "S"}], "settings": {}}}
+{"case": "nested-settings", "why": "settings is a flat object", "document": {"schema_version": "agent-call/1", "case_id": "D01", "repeat": 0, "question": "Q", "history": [], "settings": {"model": {"id": "m"}}}}

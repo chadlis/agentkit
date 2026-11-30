@@ -70,6 +70,8 @@ class Terms:
     ceiling: Ceiling
     price: Price | None
     seconds: float | None
+    # Whether a token-based bound applies to the entry: a price (its spend and the live ceiling's tokens) or an unpriced `max_tokens`. An unpriced entry that caps only calls or seconds has none, so an adapter may leave tokens it cannot know uncounted (the external adapter).
+    token_cap: bool = True
 
 
 @dataclass(frozen=True)
@@ -102,7 +104,7 @@ class Budget:
             if name in self.unpriced:
                 caps = self.unpriced[name]
                 ceiling = Ceiling(min(self.live.calls, caps.get("max_calls", self.live.calls)), min(self.live.tokens, caps.get("max_tokens", self.live.tokens)), self.live.usd)
-                return Terms(name, ceiling, None, caps.get("max_seconds"))
+                return Terms(name, ceiling, None, caps.get("max_seconds"), "max_tokens" in caps)
         return None
 
 

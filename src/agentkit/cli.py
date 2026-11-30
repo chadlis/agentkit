@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from agentkit import budget, conductor, decisions, evaluator_job, evaluator_local, harness, ledger, markers, readings, stops
-from agentkit.adapters import agent, live
+from agentkit.adapters import agent, external, live
 from agentkit.adapters.scripted import ScriptedAdapter
 from agentkit.cases import DEV, WorkloadError
 from agentkit.evaluator import HeldOutRefused
@@ -20,19 +20,25 @@ EXIT_OPEN_STOP = 5
 EXIT_BUDGET = 8
 EXIT_HELD_OUT_REFUSED = 9
 RUN_OPTIONS = ("workload_dir", "partition", "adapter")
-ADAPTER_OPTIONS = ("fixture", "model", "repeats", "script", "database")
+ADAPTER_OPTIONS = ("fixture", "model", "repeats", "script", "database", "command", "url", "python", "timeout", "configuration")
+EXTERNAL_OPTIONS = ("command", "url", "python", "timeout", "configuration")
 INVALID = (WorkloadError, ledger.LedgerError, budget.BudgetError, stops.StopsError, decisions.DecisionError, markers.MarkerError, readings.RecordError)
 
 
 def add_run_options(parser: argparse.ArgumentParser, required: bool) -> None:
     parser.add_argument("--workload-dir", required=required, type=Path, metavar="DIR", help="the Workload directory of a Hypotrail checkout (for example hypotrail/examples/chinook_prose)")
     parser.add_argument("--set", required=required, choices=["dev", "public_check"], dest="partition", help="the Partition to run; the held-out set (public_check) is refused with exit 9 outside the evaluator job")
-    parser.add_argument("--adapter", required=required, choices=["scripted", "live", *agent.NAMES], help="scripted: replays the answers of an authored fixture, with no model; live: calls a model, opt-in and bounded by budget.json; scripted-tools and live-tools: the tool-using agent, with read-only SQL tools on --database, its model turns scripted by --script or asked of a model as live does; inspect-tools: the same tools and script in Inspect's loop (the optional inspect extra), with no live model")
+    parser.add_argument("--adapter", required=required, choices=["scripted", "live", *agent.NAMES, external.NAME], help="scripted: replays the answers of an authored fixture, with no model; live: calls a model, opt-in and bounded by budget.json; scripted-tools and live-tools: the tool-using agent, with read-only SQL tools on --database, its model turns scripted by --script or asked of a model as live does; inspect-tools: the same tools and script in Inspect's loop (the optional inspect extra), with no live model; external: a team's own assistant through agent-call/1, given by --command, --url or --python, bounded by the unpriced entry external of budget.json")
     parser.add_argument("--fixture", metavar="NAME", help="scripted only: the fixture it replays, fixtures/answers-NAME.jsonl of the Workload")
     parser.add_argument("--model", metavar="ID", help="live only: the Anthropic model id; there is no default")
     parser.add_argument("--live", action="store_true", help="live only: allow paid model calls, under the ceiling of budget.json")
     parser.add_argument("--script", type=Path, metavar="FILE", help="scripted-tools and inspect-tools only: the authored script of model turns it plays")
     parser.add_argument("--database", type=Path, metavar="FILE", help="the tool-using adapters only: the SQLite file of the Workload's data, checked against its data-manifest.json (for chinook_prose, examples/chinook/data/Chinook_Sqlite.sqlite)")
+    parser.add_argument("--command", metavar="COMMAND", help="external only: the assistant's command line, started once per run, one JSON line per call on stdin and stdout")
+    parser.add_argument("--url", metavar="URL", help="external only: the http or https URL the assistant answers one POST per call at")
+    parser.add_argument("--python", metavar="MODULE:CLASS", help="external only: an importable class with a name and answer(case, repeat) -> Answer | None")
+    parser.add_argument("--timeout", type=float, metavar="SECONDS", help=f"external only, --command and --url: the most one call may take (default {external.DEFAULT_TIMEOUT:g})")
+    parser.add_argument("--configuration", metavar="NAME", help="external only: send the Workload's Configuration NAME and its system text with every request")
     parser.add_argument("--repeats", type=int, metavar="N", help="run every Case N times, repeat 0 to N-1 (default 1)")
 
 
@@ -95,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _start(args: argparse.Namespace) -> str:
     # Before the adapter is built: a held-out run is refused even when its fixture cannot be read, and records no configuration.
     harness.refuse_held_out(args.partition, args.adapter, None)
+    if args.adapter != external.NAME and any(getattr(args, name) is not None for name in EXTERNAL_OPTIONS):
+        raise WorkloadError("--command, --url, --python, --timeout and --configuration are for the external adapter")
     if args.adapter in agent.NAMES:
         if args.database is None or args.fixture is not None:
             raise WorkloadError("the tool-using adapters need --database, and take no --fixture")
@@ -116,6 +124,12 @@ def _start(args: argparse.Namespace) -> str:
             adapter = agent.build_live(live_flag=args.live, model=args.model, environ=os.environ, workload_dir=args.workload_dir, database=args.database)
     elif args.script is not None or args.database is not None:
         raise WorkloadError("--script and --database are for the tool-using adapters")
+    elif args.adapter == external.NAME:
+        if args.fixture is not None or args.model is not None or args.live:
+            raise WorkloadError("the external adapter takes neither --fixture, --model nor --live: it calls the team's assistant, budgeted by the unpriced entry external")
+        if args.python is not None and args.timeout is not None:
+            raise WorkloadError("--timeout is for --command and --url: the python form runs in the kit's process")
+        adapter = external.build(command=args.command, url=args.url, python=args.python, timeout=args.timeout, workload_dir=args.workload_dir, configuration=args.configuration)
     elif args.adapter == live.NAME:
         if args.fixture is not None:
             raise WorkloadError("--fixture is for the scripted adapter")
@@ -171,7 +185,7 @@ def _run(args: argparse.Namespace) -> int:
 def _export(args: argparse.Namespace) -> int:
     given = [name for name in RUN_OPTIONS if getattr(args, name) is not None]
     if args.run is not None and (given or args.live or any(getattr(args, name) is not None for name in ADAPTER_OPTIONS)):
-        print("invalid input: --run exports an existing run and takes none of --workload-dir, --set, --adapter, --fixture, --model, --live, --repeats, --script, --database", file=sys.stderr)
+        print("invalid input: --run exports an existing run and takes none of --workload-dir, --set, --adapter, --fixture, --model, --live, --repeats, --script, --database, --command, --url, --python, --timeout, --configuration", file=sys.stderr)
         return EXIT_INVALID_INPUT
     if args.run is None and len(given) != len(RUN_OPTIONS):
         print("invalid input: give --run, or all of --workload-dir, --set, --adapter and the adapter's options", file=sys.stderr)
