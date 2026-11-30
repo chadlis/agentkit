@@ -36,7 +36,7 @@ def reply(plan: dict, request: dict) -> dict | None:
     if kind == "sleep":
         time.sleep(SLEEP_SECONDS)
     if kind == "slow":
-        time.sleep(0.4)
+        time.sleep(0.3)
     if kind == "empty":
         return None
     if kind == "fail":

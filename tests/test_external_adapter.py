@@ -475,19 +475,21 @@ def test_under_a_calls_only_cap_a_failed_call_is_counted_and_the_run_goes_on(wor
     lines = by_case(export(tmp_path, record["run_id"]))
     assert [line["observation_status"] for line in lines.values()] == ["failed", "produced", "missing"]
     assert lines["D01"]["metadata"]["reason"] == external.MALFORMED_REPLY
+    assert (lines["D01"]["metadata"]["input_tokens"], lines["D01"]["metadata"]["output_tokens"], lines["D01"]["usage"]["assistant"]["tokens"]) == (None, None, None)
 
 
 def test_under_a_seconds_only_cap_a_run_without_token_counts_stops_at_the_duration(workload, tmp_path):
-    allow_external(max_seconds=1.5)
+    allow_external(max_seconds=3)
     plan = Plan(tmp_path, D01="slow", D02="slow", D03="slow")
-    assert run(workload, "--command", command_for(plan), "--repeats", "10") == cli.EXIT_BUDGET
+    assert run(workload, "--command", command_for(plan), "--repeats", "20") == cli.EXIT_BUDGET
     record = last_record()
     assert (record["status"], record["reason"]) == ("failed", "duration_ceiling")
     lines = export(tmp_path, record["run_id"])
-    statuses = [line["observation_status"] for line in lines]
-    # Each call takes 0.4 seconds: some pairs are answered, none passes the token ceiling, and the rest are missing at the duration.
-    assert statuses[0] == "produced" and statuses[-1] == "missing"
-    assert {line["metadata"]["reason"] for line in lines if line["observation_status"] == "missing"} == {"duration_ceiling"}
+    produced = [line for line in lines if line["observation_status"] == "produced"]
+    missing = [line for line in lines if line["observation_status"] == "missing"]
+    # Each call takes 0.3 seconds and reports no tokens: several pairs are answered past the first unknown-token call, and the rest are missing at the duration.
+    assert len(produced) >= 2 and {line["usage"]["assistant"]["tokens"] for line in produced} == {None}
+    assert missing and {line["metadata"]["reason"] for line in missing} == {"duration_ceiling"}
     assert "token_ceiling" not in {line["metadata"].get("reason") for line in lines}
 
 
@@ -503,9 +505,8 @@ def test_under_a_token_cap_a_reply_without_token_counts_stops_the_run_at_the_nex
 
 
 def test_the_budget_says_whether_a_token_bound_applies_to_an_entry():
-    limits = budget.load()
     data = json.loads(Path("budget.json").read_text(encoding="utf-8"))
-    data["unpriced"] = {"a": {"reason": "r", "max_calls": 2}, "b": {"reason": "r", "max_seconds": 3}, "c": {"reason": "r", "max_tokens": 5}}
+    data["unpriced"] = {"a": {"reason": "r", "max_calls": 2}, "b": {"reason": "r", "max_seconds": 3}, "c": {"reason": "r", "max_tokens": 5}, "d": {"reason": "r", "max_calls": 2, "max_tokens": 5}}
     limits = budget.parse(json.dumps(data).encode(), "budget.json")
-    assert [limits.terms(name).token_cap for name in ("a", "b", "c")] == [False, False, True]
+    assert [limits.terms(name).token_cap for name in ("a", "b", "c", "d")] == [False, False, True, True]
     assert limits.terms(next(iter(limits.prices))).token_cap is True

@@ -411,7 +411,7 @@ class ExternalAdapter:
             return Answer(fields={
                 "observation_status": "failed",
                 "usage": {USAGE_ENTRY: {"tokens": None, "latency_seconds": latency, "cost_usd": None}},
-                "metadata": {"reason": failed.reason, "failed_by": "agentkit", "detail": failed.detail, "elapsed_seconds": latency} | failed.metadata,
+                "metadata": {"reason": failed.reason, "failed_by": "agentkit", "detail": failed.detail, "elapsed_seconds": latency, "input_tokens": None, "output_tokens": None} | failed.metadata,
             })
         latency = monotonic() - started
         usage = reply.get("usage", {})
