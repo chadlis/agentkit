@@ -243,3 +243,10 @@ def test_hypotrails_verdict_is_reported_by_code_case_and_turn_only(monkeypatch):
     with pytest.raises(HistoryError) as refused:
         history_check.check(Path("w"), "dev", [Case("C2", "Q", "g", "f", (Turn("user", "U"),))])
     assert refused.value.code == "HISTORY_SOURCE_MISMATCH" and "'C2'" in str(refused.value) and "turn 1" in str(refused.value)
+
+
+def test_a_hypotrail_refusal_that_is_not_about_histories_is_reported_as_a_check_that_could_not_run(monkeypatch):
+    monkeypatch.setattr(history_check, "run_check", lambda directory, partition: {"ok": False, "code": "CASE_ID_NOT_UNIQUE"})
+    with pytest.raises(HistoryError) as refused:
+        history_check.check(Path("w"), "dev", [Case("C2", "Q", "g", "f", (Turn("user", "U"),))])
+    assert refused.value.code == history_check.HISTORY_CHECK_UNAVAILABLE and "CASE_ID_NOT_UNIQUE" in str(refused.value)

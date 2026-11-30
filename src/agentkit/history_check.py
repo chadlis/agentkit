@@ -18,6 +18,8 @@ HISTORY_CHECK_UNAVAILABLE = "HISTORY_CHECK_UNAVAILABLE"
 TIMEOUT_SECONDS = 120
 # What the child may report of a refusal: never its message, which a later Hypotrail could fill with a text of the Workload.
 REPORTED = ("case_id", "turn", "from_case")
+# Hypotrail's codes for a history it refuses (`study.check_histories`); any other code means the check could not run.
+REFUSALS = ("HISTORY_SHOWS_OWN_REFERENCE", "HISTORY_SOURCE_MISMATCH")
 
 # Run by the child Hypotrail process: the Workload restricted to the run's Partition (its Cases file and its References), then Hypotrail's own check.
 CHILD = r'''
@@ -81,6 +83,10 @@ def check(workload_dir: Path, partition: str, cases) -> None:
     if verdict["ok"]:
         return
     code = verdict["code"]
+    if code not in REFUSALS:
+        # Hypotrail could not check the histories for another reason (a Workload it cannot read): they are unchecked.
+        verdict = {"why": verdict.get("why") or f"Hypotrail refused the Workload with {code}"}
+        code = HISTORY_CHECK_UNAVAILABLE
     if code == HISTORY_CHECK_UNAVAILABLE:
         raise HistoryError(code, f"the histories of the {partition} Cases cannot be checked against the References by Hypotrail ({verdict.get('why', 'no reason given')}); a run that sends a history needs Hypotrail, under {HYPOTRAIL_PYTHON} or the kit's own Python")
     where = ", ".join(f"{key} {verdict[key]!r}" for key in REPORTED if key in verdict)

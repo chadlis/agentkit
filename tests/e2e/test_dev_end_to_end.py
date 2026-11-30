@@ -26,6 +26,8 @@ import os, sys
 
 _log = os.environ["AGENTKIT_AUDIT_LOG"]
 _watched = os.environ.get("AGENTKIT_AUDIT_WATCH")
+# The first process that loads this file is the command the test runs; the processes it starts inherit its id.
+_root = os.environ.setdefault("AGENTKIT_AUDIT_ROOT", str(os.getpid()))
 
 
 def _write(text):
@@ -38,8 +40,8 @@ def _hook(event, args):
         _write(f"{event} {args[1:]!r}")
     elif event == "open" and _watched and isinstance(args[0], (str, bytes, os.PathLike)):
         if os.path.realpath(os.fsdecode(args[0])) == _watched:
-            # The kit's own process is the `agentkit` command; any other is a child it started, such as Hypotrail's pre-flight check of the histories.
-            _write(f"open {_watched}" if os.path.basename(sys.argv[0]) == "agentkit" else f"child-open {_watched}")
+            # The command's own process, by its id; any other is a child it started, such as Hypotrail's pre-flight check of the histories.
+            _write(f"open {_watched}" if str(os.getpid()) == _root else f"child-open {_watched}")
 
 
 sys.addaudithook(_hook)
@@ -76,6 +78,7 @@ class Commands:
         env = {key: value for key, value in os.environ.items() if key != "HYPOTRAIL_ANTHROPIC_API_KEY"} | (env or {})
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.audit), env.get("PYTHONPATH")]))
         env["AGENTKIT_AUDIT_LOG"] = str(self.audit / f"{log}.log")
+        env.pop("AGENTKIT_AUDIT_ROOT", None)
         if watch_references:
             env["AGENTKIT_AUDIT_WATCH"] = self.references
         return subprocess.run(command, cwd=self.cwd, env=env, capture_output=True, text=True, timeout=600)
