@@ -243,12 +243,14 @@ def live_run(workload: Path, *flags: str) -> int:
 def test_the_live_tool_agent_without_the_live_flag_or_a_key_or_a_price_is_refused_before_any_call(workload, fake, monkeypatch):
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     assert live_run(workload) == 2
-    write_budget(live=ROOMY, prices={})
-    assert live_run(workload, "--live") == 2
-    write_budget(live=ROOMY, prices={MODEL: PRICE})
     monkeypatch.delenv(KEY_VARIABLE)
     assert live_run(workload, "--live") == 2
     assert (fake.bodies, read_records()) == ([], [])
+    # Neither a price nor an unpriced entry: refused by the budget, and recorded.
+    monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
+    write_budget(live=ROOMY, prices={})
+    assert live_run(workload, "--live") == 8
+    assert fake.bodies == [] and [(r["status"], r["reason"]) for r in read_records()] == [("refused", "no_price_or_cap")]
 
 
 def test_the_live_tool_agent_under_a_zero_ceiling_makes_no_call(workload, fake):
@@ -293,6 +295,21 @@ def test_each_model_turn_counts_against_the_call_ceiling_and_a_stopped_episode_k
     assert lines[0]["metadata"]["reason"] == "call_ceiling"
     assert [step["kind"] for step in lines[0]["trace"]] == ["model_turn", "tool_call", "tool_result"]
     assert lines[0]["usage"][MODEL]["tokens"] == 120
+
+
+def test_an_unpriced_model_counts_every_model_turn_against_its_call_cap_and_reports_no_cost(workload, fake, tmp_path):
+    write_budget(live=ROOMY, prices={}, unpriced={MODEL: {"reason": "Caps for the test", "max_calls": 3}})
+    # The first Episode answers in two turns; the second is stopped after its first turn by the cap.
+    fake.replies = [tool_use_reply("SELECT 1"), text_reply("One."), tool_use_reply("SELECT 2")]
+    assert live_run(workload, "--live") == 8
+    assert len(fake.bodies) == 3
+    [record] = read_records()
+    assert (record["status"], record["reason"]) == ("failed", "call_ceiling")
+    lines = exported(record["run_id"], tmp_path / "out")
+    assert [line["observation_status"] for line in lines] == ["produced", "failed", "missing"]
+    assert [line["metadata"]["reason"] for line in lines[1:]] == ["call_ceiling", "call_ceiling"]
+    assert [line["usage"][MODEL]["tokens"] for line in lines[:2]] == [300, 120]
+    assert [(line["usage"][MODEL]["cost_usd"], line["metadata"]["charged_usd"]) for line in lines[:2]] == [(None, None), (None, None)]
 
 
 def test_a_provider_error_in_the_middle_of_an_episode_keeps_the_trace_and_stops_the_run(workload, fake, tmp_path):
@@ -496,5 +513,5 @@ def test_a_live_run_of_a_model_the_versioned_budget_does_not_price_is_refused_be
     for adapter in (["--adapter", "live"], ["--adapter", "live-tools", "--database", str(database_of(small))]):
         capsys.readouterr()
         code = main(["run", "--workload-dir", str(small), "--set", "dev", *adapter, "--live", "--model", "claude-unpriced-model"])
-        assert (code, called, read_records()) == (2, [], [])
-        assert "holds no price for the model 'claude-unpriced-model'" in capsys.readouterr().err
+        assert (code, called, read_records()[-1]["status"], read_records()[-1]["reason"]) == (8, [], "refused", "no_price_or_cap")
+        assert "no price and no unpriced entry for 'claude-unpriced-model'" in capsys.readouterr().err
