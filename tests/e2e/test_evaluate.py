@@ -25,7 +25,7 @@ from agentkit.cli import main
 from agentkit.ledger import read_records
 from conftest import ACCEPTANCE, git, reservation_history
 from test_conduct import files_holding
-from test_dev_end_to_end import ROOT, agentkit_command, hypotrail_command, kit_clone
+from test_dev_end_to_end import ROOT, agentkit_command, kit_clone
 
 SCHEMA = ROOT / "contracts" / "kit-aggregate-1" / "aggregate.schema.json"
 REVIEW_SCHEMA = ROOT / "contracts" / "agent-evaluation-review-1" / "review.schema.json"
@@ -49,7 +49,22 @@ JOB = {
 
 
 def environment(extra: dict | None = None) -> dict:
-    return {key: value for key, value in os.environ.items() if key != "HYPOTRAIL_ANTHROPIC_API_KEY"} | JOB | (extra or {})
+    # The evaluator refuses another Python for Hypotrail (`docs/design.md`, section 2.3): the job's environment never names one.
+    dropped = ("HYPOTRAIL_ANTHROPIC_API_KEY", conductor.HYPOTRAIL_PYTHON)
+    return {key: value for key, value in os.environ.items() if key not in dropped} | JOB | (extra or {})
+
+
+def evaluator_hypotrail() -> None:
+    """The real Hypotrail under the kit's own Python, the only one the evaluator runs it with. The pinned Hypotrail needs Python 3.13: on 3.12 the test skips, even under `AGENTKIT_REQUIRE_TWIN=1`, since `evaluator.yml` runs on 3.13."""
+    found = subprocess.run([sys.executable, "-c", "import hypotrail"], capture_output=True)
+    if found.returncode == 0:
+        return
+    if sys.version_info < (3, 13):
+        pytest.skip("the evaluator runs Hypotrail under the kit's own Python, and the pinned Hypotrail needs Python 3.13, as evaluator.yml runs it")
+    message = f"Hypotrail is not installed for {sys.executable}: uv pip install ./hypotrail"
+    if os.environ.get("AGENTKIT_REQUIRE_TWIN") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
 
 
 @contextmanager
@@ -82,7 +97,8 @@ def evaluate(workload_dir: Path, out: Path, candidate: str = "concise", env: dic
 
 
 def evaluate_in_process(workload_dir: Path, out: Path, candidate: str = "concise") -> int:
-    with evaluate_arguments(workload_dir, out, candidate) as arguments:
+    with evaluate_arguments(workload_dir, out, candidate) as arguments, pytest.MonkeyPatch.context() as patch:
+        patch.delenv(conductor.HYPOTRAIL_PYTHON, raising=False)
         return main(arguments)
 
 
@@ -157,7 +173,7 @@ def checkout_commit(workload_dir: Path) -> str:
 
 
 def test_a_reading_in_an_imitated_evaluator_job_publishes_an_aggregate_report_that_counts_the_6_held_out_cases(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     out = tmp_path / "a8-published"
     done = evaluate(workload_dir, out)
     assert done.returncode == 0, done.stdout + done.stderr
@@ -196,7 +212,7 @@ def test_a_reading_in_an_imitated_evaluator_job_publishes_an_aggregate_report_th
 
 
 def test_a_reading_whose_answers_meet_the_threshold_records_an_accepted_proxy_decision(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     copy, _ = held_out_workload(workload_dir, tmp_path, faithful=True)
     out = tmp_path / "a8-published"
     done = evaluate(copy, out, candidate=HELD_OUT_FIXTURE)
@@ -229,7 +245,7 @@ sys.exit(done.returncode)
 
 
 def test_no_published_file_holds_a_held_out_question_case_id_reference_text_entity_id_or_answer(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     copy, answers = held_out_workload(workload_dir, tmp_path)
     needles = held_out_texts(workload_dir) + answers
     found = len(needles)
@@ -246,7 +262,7 @@ def test_no_published_file_holds_a_held_out_question_case_id_reference_text_enti
 
 
 def test_after_a_reading_no_file_left_in_the_kit_or_in_its_temporary_directory_holds_held_out_text(workload_dir, tmp_path, monkeypatch):
-    hypotrail_command()
+    evaluator_hypotrail()
     copy, answers = held_out_workload(workload_dir, tmp_path)
     needles = held_out_texts(workload_dir) + answers
     # The job runs from the root of a clone of the kit, so that every file it writes there is one `git status` lists, the published ones included.
@@ -264,7 +280,7 @@ def test_after_a_reading_no_file_left_in_the_kit_or_in_its_temporary_directory_h
 
 
 def test_a_second_reading_of_the_same_configuration_is_refused_with_exit_8_and_publishes_nothing(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     first = evaluate(workload_dir, tmp_path / "a8-first")
     assert first.returncode == 0, first.stdout + first.stderr
     second = evaluate(workload_dir, tmp_path / "a8-second")
@@ -327,7 +343,7 @@ def test_a_candidate_that_is_not_a_fixture_name_is_refused_with_exit_2_even_when
 
 
 def test_a_reading_sent_sigterm_removes_its_temporary_directory_and_closes_the_reading_failed(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     temporary = tmp_path.parent / f"{tmp_path.name}-a8-tmp"
     temporary.mkdir()
     with evaluate_arguments(workload_dir, tmp_path / "a8-published", "concise") as arguments:
@@ -468,7 +484,7 @@ def reserve(workload_dir: Path, candidate: str, run_id: str, hypotrail_commit: s
 
 def test_a_second_dispatch_of_a_read_candidate_on_a_fresh_runner_is_refused_by_the_committed_record_with_exit_8(workload_dir, tmp_path):
     # chadlis/agentkit#25: each job run starts with an empty ledger; only the committed reservation history carries the count.
-    hypotrail_command()
+    evaluator_hypotrail()
     history = tmp_path / "budget-checkout"
     append = reservation_history(history)
     append(reserve(workload_dir, "concise", "123"))
@@ -485,7 +501,7 @@ def test_a_second_dispatch_of_a_read_candidate_on_a_fresh_runner_is_refused_by_t
 
 
 def test_a_candidate_made_after_the_first_reading_is_refused_on_a_fresh_runner_with_exit_8(workload_dir, tmp_path):
-    hypotrail_command()
+    evaluator_hypotrail()
     copy, _ = held_out_workload(workload_dir, tmp_path)
     history = tmp_path / "budget-checkout"
     append = reservation_history(history)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agentkit import harness
+from agentkit import conductor, harness
 from agentkit.adapters import RunStopped
 from agentkit.adapters.scripted import Answer, ScriptedAdapter
 from agentkit.rules import KEEP_HIGHER_DEV_SCORE, keep_higher_dev_score
@@ -52,13 +52,15 @@ def agentkit_command() -> list[str]:
 
 
 def hypotrail_command() -> list[str]:
-    found = subprocess.run([sys.executable, "-c", "import hypotrail"], capture_output=True)
+    """The kit's own command for Hypotrail (`conductor.hypotrail_command`), once its Python is checked to import Hypotrail."""
+    command = conductor.hypotrail_command()
+    found = subprocess.run([command[0], "-c", "import hypotrail"], capture_output=True)
     if found.returncode != 0:
-        message = "Hypotrail is not installed in this environment: uv pip install ./hypotrail"
+        message = f"Hypotrail is not installed for {command[0]}: uv pip install ./hypotrail, or name a Python that has it in {conductor.HYPOTRAIL_PYTHON}"
         if os.environ.get("AGENTKIT_REQUIRE_TWIN") == "1":
             pytest.fail(message)
         pytest.skip(message)
-    return [sys.executable, "-m", "hypotrail"]
+    return command
 
 
 class Commands:
