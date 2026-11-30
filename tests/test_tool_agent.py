@@ -240,7 +240,7 @@ def live_run(workload: Path, *flags: str) -> int:
     return main(["run", "--workload-dir", str(workload), "--set", "dev", "--adapter", "live-tools", "--model", MODEL, "--database", str(database_of(workload)), *flags])
 
 
-def test_the_live_tool_agent_without_the_live_flag_or_a_key_or_a_price_is_refused_before_any_call(workload, fake, monkeypatch):
+def test_the_live_tool_agent_without_the_live_flag_or_a_key_is_refused_before_any_call_and_without_a_price_or_cap_by_the_budget(workload, fake, monkeypatch):
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     assert live_run(workload) == 2
     monkeypatch.delenv(KEY_VARIABLE)

@@ -20,7 +20,7 @@ from time import monotonic
 
 from agentkit.adapters import RunStopped
 from agentkit.adapters.scripted import Answer
-from agentkit.budget import Allowance, Ceiling, CeilingReached, Price, Terms
+from agentkit.budget import DURATION_CEILING, Allowance, Ceiling, CeilingReached, Price, Terms
 from agentkit.cases import Case, WorkloadError
 
 NAME = "live"
@@ -421,6 +421,11 @@ class Meter:
                     # A client error, or the last attempt: the run stops, whatever time is left.
                     fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started)
                     raise RunStopped(PROVIDER_ERROR, f"the call for {label} failed: {type(error).__name__}", fields) from error
+                seconds_left = self.allowance.seconds_left()
+                if seconds_left is not None and wait + MIN_ATTEMPT_SECONDS > seconds_left:
+                    # The duration cap refuses the retry: it is not waited for.
+                    fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started, retry_refused_by=DURATION_CEILING)
+                    raise RunStopped(DURATION_CEILING, f"the retry for {label} is refused: {DURATION_CEILING}", fields) from error
                 if time_left is not None and wait + MIN_ATTEMPT_SECONDS > time_left():
                     raise time_up() from error
                 sleep(wait)
@@ -454,7 +459,8 @@ class LiveAdapter:
     def __init__(self, model: str, client):
         self.settings = {"model": model}
         self._model, self._client = model, client
-        self.budget_names = (model, NAME)
+        # By its model id only (`budget.MODEL_ADAPTERS`).
+        self.budget_names = (model,)
         self.meter: Meter | None = None
 
     def bind(self, terms: Terms) -> None:

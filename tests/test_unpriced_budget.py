@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from agentkit import budget, harness
-from agentkit.adapters import live
+from agentkit.adapters import agent, live
 from agentkit.adapters.scripted import Answer
 from agentkit.cli import main
 from agentkit.ledger import read_records
@@ -68,9 +68,17 @@ def test_a_name_both_priced_and_unpriced_is_refused_and_a_priced_model_keeps_its
         parse(prices={MODEL: without_output})
 
 
+@pytest.mark.parametrize("name", budget.MODEL_ADAPTERS)
+def test_an_adapter_that_calls_priced_models_has_no_unpriced_entry_by_its_name(name):
+    # Else one entry would lift the spend ceiling off every model the adapter can call.
+    assert budget.MODEL_ADAPTERS == (live.NAME, agent.LIVE_NAME)
+    with pytest.raises(budget.BudgetError):
+        parse(unpriced={name: unpriced(max_calls=3)})
+
+
 def test_the_terms_of_an_unpriced_entry_are_its_caps_within_the_live_ceiling():
     limits = parse(live={"calls": 50, "tokens": 1000, "usd": 10}, unpriced={MODEL: unpriced(max_calls=80, max_seconds=30)})
-    terms = limits.terms(MODEL, live.NAME)
+    terms = limits.terms(MODEL)
     assert (terms.entry, terms.price, terms.seconds) == (MODEL, None, 30)
     # The live ceiling still binds: the lower of the two counts.
     assert (terms.ceiling.calls, terms.ceiling.tokens) == (50, 1000)
@@ -182,6 +190,27 @@ def test_a_failed_attempt_counts_against_the_call_cap(five_cases, fake_client, m
     assert lines[0]["metadata"]["attempts"] == 2
 
 
+def test_a_retry_the_duration_cap_would_wait_past_is_refused_and_not_waited_for(five_cases, fake_client, clock, monkeypatch, tmp_path):
+    waits = []
+    monkeypatch.setattr(live, "sleep", waits.append)
+
+    class AsksToWait(FakeClient):
+        def complete(self, model, prompt, max_tokens):
+            FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
+            raise urllib.error.HTTPError(live.MESSAGES_URL, 429, "Too Many Requests", {"retry-after": "30"}, None)
+
+    monkeypatch.setattr(live, "AnthropicClient", AsksToWait, raising=False)
+    write_budget(live=ROOMY, prices={}, unpriced={MODEL: unpriced(max_seconds=10)})
+    monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
+    assert live_run(five_cases, "--live") == 8
+    assert (len(fake_client), waits) == (1, [])
+    [record] = read_records()
+    assert (record["status"], record["reason"]) == ("failed", budget.DURATION_CEILING)
+    lines = exported(record["run_id"], tmp_path / "out")
+    assert [line["observation_status"] for line in lines] == ["failed"] + ["missing"] * 4
+    assert (lines[0]["metadata"]["reason"], lines[0]["metadata"]["retry_refused_by"], lines[0]["metadata"]["charged_usd"]) == ("provider_error", budget.DURATION_CEILING, None)
+
+
 def test_the_live_ceiling_still_bounds_an_unpriced_model(five_cases, fake_client, monkeypatch):
     write_budget(live={"calls": 2, "tokens": 1_000_000, "usd": 10}, prices={}, unpriced={MODEL: unpriced(max_seconds=3600)})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
@@ -243,6 +272,16 @@ def test_an_adapter_budgeted_by_name_stops_at_its_cap_counting_its_failed_calls(
     lines = exported(run_id, tmp_path / "out")
     assert Counter(line["observation_status"] for line in lines) == Counter(["produced", "failed", "produced"][:calls]) + Counter({"missing": 5 - calls})
     assert [line["metadata"] for line in lines[calls:]] == [{"reason": reason}] * (5 - calls)
+
+
+def test_an_allowance_given_the_most_an_attempt_may_use_refuses_it_beyond_the_tokens_left():
+    allowance = budget.Allowance(budget.Terms("external", budget.Ceiling(10, 25, 1), None, None))
+    allowance.check(tokens_bound=10)
+    allowance.spend(calls=1, tokens=20)
+    with pytest.raises(budget.CeilingReached) as reached:
+        allowance.check(tokens_bound=10)
+    assert reached.value.reason == "token_ceiling"
+    allowance.check(tokens_bound=5)
 
 
 def test_an_unknown_token_count_under_a_token_cap_stops_the_next_call():

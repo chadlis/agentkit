@@ -24,6 +24,8 @@ UNPRICED = "unpriced"
 CAP_KEYS = ("max_calls", "max_tokens", "max_seconds")
 DURATION_CEILING = "duration_ceiling"
 CEILING_REASONS = ("call_ceiling", "token_ceiling", "cost_ceiling", DURATION_CEILING)
+# The adapters that call a model with a public price: budgeted by their model id only, so that an unpriced entry never lifts the spend ceiling off every model they can call.
+MODEL_ADAPTERS = ("live", "live-tools")
 # The refusal of a budgeted run whose model and adapter have neither a price nor an unpriced entry.
 NO_PRICE_OR_CAP = "no_price_or_cap"
 
@@ -116,16 +118,24 @@ class Allowance:
         self.tokens_known = True
         self._started: float | None = None
 
-    def check(self) -> None:
-        """Raises `CeilingReached` when no attempt may start: the calls, the tokens or the seconds are spent."""
+    def check(self, tokens_bound: int = 0) -> None:
+        """Raises `CeilingReached` when no attempt may start: the calls, the tokens (or fewer than `tokens_bound`, the most the attempt may use, when the caller knows it) or the seconds are spent.
+
+        Without a bound, the attempt's tokens are counted after it: the last attempt may pass the token ceiling by its own tokens."""
         if self._started is None:
             self._started = monotonic()
         if self.calls >= self.terms.ceiling.calls:
             raise CeilingReached("call_ceiling")
-        if self.tokens_left() <= 0:
+        if self.tokens_left() <= 0 or tokens_bound > self.tokens_left():
             raise CeilingReached("token_ceiling")
         if self.terms.seconds is not None and monotonic() - self._started >= self.terms.seconds:
             raise CeilingReached(DURATION_CEILING)
+
+    def seconds_left(self) -> float | None:
+        """The seconds left of the duration cap, from the first `check`; None without one."""
+        if self.terms.seconds is None:
+            return None
+        return self.terms.seconds - (monotonic() - self._started if self._started is not None else 0.0)
 
     def tokens_left(self) -> int:
         return self.terms.ceiling.tokens - self.tokens if self.tokens_known else 0
@@ -190,6 +200,8 @@ def parse(content: bytes, path: Path | str) -> Budget:
             raise BudgetError(f"{path}: the caps of {name!r} are above 0: max_calls and max_tokens integers, max_seconds a finite number")
         if name in prices:
             raise BudgetError(f"{path}: {name!r} has both a price and an unpriced entry")
+        if name in MODEL_ADAPTERS:
+            raise BudgetError(f"{path}: {name!r} calls models with a public price and is budgeted by its model id only: give the model an unpriced entry, not the adapter")
     return Budget(data["dev_runs"], data["held_out_readings"], Ceiling(live["calls"], live["tokens"], live["usd"]), prices, data.get(TOTAL_READINGS), unpriced)
 
 

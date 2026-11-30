@@ -373,7 +373,8 @@ class LiveToolAgent(ToolAgent):
         super().__init__(database, dataset_id, limits)
         self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()} | self.settings
         self._model, self._client, self._system = model, client, system
-        self.budget_names = (model, LIVE_NAME)
+        # By its model id only (`budget.MODEL_ADAPTERS`).
+        self.budget_names = (model,)
         self.meter: live.Meter | None = None
 
     def bind(self, terms: Terms) -> None:
