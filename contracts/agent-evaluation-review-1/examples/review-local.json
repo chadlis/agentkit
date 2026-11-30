@@ -1,0 +1,13 @@
+{
+  "schema_version": "agent-evaluation-review/1",
+  "proxy_decision_id": "example-decision",
+  "author": "proxy",
+  "assessment_id": "example-assessment",
+  "candidate": "concise",
+  "rule": "held-out-share-at-least@1",
+  "aggregate": "criterion.text_facts_success.confirmed_share_of_expected",
+  "value": 0.0,
+  "at_least": 0.5,
+  "option": "not_accepted",
+  "source": "local:reservations.local.jsonl#1@0000000000000000000000000000000000000000000000000000000000000000;kit=chadlis/agentkit@0000000000000000000000000000000000000000;hypotrail_python=0000000000000000000000000000000000000000000000000000000000000000;configuration_digest=0000000000000000000000000000000000000000000000000000000000000000;acceptance=held-out-share-at-least@1:0000000000000000000000000000000000000000000000000000000000000000"
+}

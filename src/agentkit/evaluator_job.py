@@ -208,7 +208,12 @@ def read(workload_dir: Path, candidate: str, out: Path, reservations_checkout: P
 
 
 def _inside(workload_dir: Path, adapter: ScriptedAdapter, work: Path, reading_id: str, permit: reservations.Permit, candidate: str, where: Job) -> tuple[Counter, dict, dict]:
-    """The per-Case part of the reading, all of it in `work`: the harness run, its export, and Hypotrail's Study, with the job's proxy Decision. Returns the export's counts, the Hypotrail ids with the aggregates, and the review receipt."""
+    """The per-Case part of the reading, all of it in `work`: the harness run, its export, and Hypotrail's Study, with the job's proxy Decision under the acceptance rule of its reservation, cited by that reservation. Returns the export's counts, the Hypotrail ids with the aggregates, and the review receipt."""
+    return study_reading(workload_dir, adapter, work, reading_id, permit.acceptance, rules.proxy_source(where.repository, permit, where.run), candidate)
+
+
+def study_reading(workload_dir: Path, adapter, work: Path, reading_id: str, acceptance: rules.Acceptance, source: str, candidate: str) -> tuple[Counter, dict, dict]:
+    """The per-Case part of a held-out reading, all of it in `work`, shared by the job and the local mode (`agentkit.evaluator_local`): the harness run, its export, and Hypotrail's Study, with one proxy Decision under `acceptance` whose source is `source`. Returns the export's counts, the Hypotrail ids with the aggregates, and the review receipt."""
     job_ledger = work / "ledger"
     run_id = harness.run(workload_dir, evaluator.HELD_OUT, adapter, ledger_dir=job_ledger)
     counts = export(run_id, work / "export", ledger_dir=job_ledger)
@@ -228,20 +233,18 @@ def _inside(workload_dir: Path, adapter: ScriptedAdapter, work: Path, reading_id
         rows = aggregates(assessment, criteria)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as error:
         raise HypotrailFailed(f"hypotrail assess gave no per-Criterion aggregates ({type(error).__name__})") from None
-    review = _decide(study, assessment["assessment_id"], rows, permit, candidate, where, reading_id)
+    review = decide(study, assessment["assessment_id"], rows, acceptance, source, candidate, reading_id)
     call_hypotrail("report", "--study", str(study), "--out", str(work / "report.html"), "--examples-dir", examples, quiet=True)
     return counts, {"observation_set_ids": [imported["observation_set_id"]], "assessment_ids": [assessment["assessment_id"]], "aggregates": rows}, review
 
 
-def _decide(study: Path, assessment_id: str, rows: list[dict], permit: reservations.Permit, candidate: str, where: Job, reading_id: str) -> dict:
-    """Records the job's verdict as one proxy Decision citing the Assessment, under the committed acceptance rule, and returns its review receipt (aggregates and ids only)."""
-    acceptance = permit.acceptance
+def decide(study: Path, assessment_id: str, rows: list[dict], acceptance: rules.Acceptance, source: str, candidate: str, reading_id: str) -> dict:
+    """Records the reading's verdict as one proxy Decision citing the Assessment, under the acceptance rule, with `source`, and returns its review receipt (aggregates and ids only)."""
     values = [row["value"] for row in rows if row["name"] == acceptance.aggregate]
     if len(values) != 1:
         raise HypotrailFailed("hypotrail assess gave no aggregate the acceptance rule names")
     value = values[0]
     option = rules.held_out_share_at_least(value, acceptance.at_least)
-    source = rules.proxy_source(where.repository, permit, where.run)
     question = f"{acceptance.rule}: accept Candidate {candidate} if its held-out {acceptance.aggregate} is at least {json.dumps(acceptance.at_least)}?"
     sequence = call_hypotrail("status", "--study", str(study), quiet=True).get("write_sequence")
     if type(sequence) is not int:

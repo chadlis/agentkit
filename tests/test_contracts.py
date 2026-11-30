@@ -96,7 +96,7 @@ def test_the_citation_and_status_schemas_accept_the_new_human_level_and_existing
 @pytest.mark.parametrize(("directory", "schema", "accepted"), [
     ("kit-aggregate-1", "aggregate.schema.json", ["aggregate.json", "aggregate-decided.json"]),
     ("kit-status-1", "status.schema.json", ["status.json"]),
-    ("agent-evaluation-review-1", "review.schema.json", ["review.json"]),
+    ("agent-evaluation-review-1", "review.schema.json", ["review.json", "review-local.json"]),
 ])
 def test_the_report_and_status_examples_are_accepted_and_each_refused_document_is_refused(directory, schema, accepted):
     checker = validator(directory, schema)
