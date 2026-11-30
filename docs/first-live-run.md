@@ -53,10 +53,10 @@ What the exit code means:
 |---|---|
 | 0 | The run completed |
 | 1 | A provider error, or a reply that is not the API's (`malformed_reply`), stopped it |
-| 2 | Refused before any call: no key, no price, a database not in the manifest |
+| 2 | Refused before any call: no key, a database not in the manifest |
 | 3 | The run completed and fired a stop rule: `failed-share@1` (more than 20 % of the answered lines failed) or `budget-reached@1` (it spent the last of the `dev_runs`) |
 | 5 | An open stop refused the run |
-| 8 | Refused by the budget, or stopped at the ceiling |
+| 8 | Refused by the budget (a model with no price, for instance), or stopped at the ceiling |
 
 The command prints the run id, `r-NNNN`.
 

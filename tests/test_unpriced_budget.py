@@ -109,12 +109,12 @@ def test_an_unpriced_model_stops_at_its_call_cap_and_the_remaining_pairs_are_mis
 
 
 def test_an_unpriced_model_stops_at_its_token_cap(five_cases, fake_client, monkeypatch, tmp_path):
-    # Each question is 12 bytes, bounded at 12 + 16 input tokens; each fake call counts 10 + 20 = 30 tokens.
-    # The first call leaves 70 - 30 = 40, and 40 - 28 = 12 output tokens is below the 16 a call needs.
+    # Each question ("Question 1?") is 11 bytes, bounded at 11 + 16 input tokens; each fake call counts 10 + 20 = 30 tokens.
+    # The first call leaves 70 - 30 = 40, and 40 - 27 = 13 output tokens is below the 16 a call needs.
     write_budget(live=ROOMY, prices={}, unpriced={MODEL: unpriced(max_tokens=70)})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
     assert live_run(five_cases, "--live") == 8
-    assert len(fake_client) == 1 and fake_client[0]["max_tokens"] == 70 - 28
+    assert len(fake_client) == 1 and fake_client[0]["max_tokens"] == 70 - 27
     [record] = read_records()
     assert (record["status"], record["reason"]) == ("failed", "token_ceiling")
     lines = exported(record["run_id"], tmp_path / "out")

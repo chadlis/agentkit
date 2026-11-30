@@ -12,7 +12,7 @@ from time import monotonic
 
 from agentkit.adapters import RunStopped, live, sql_tool
 from agentkit.adapters.scripted import Answer, FixtureError
-from agentkit.budget import Ceiling, CeilingReached
+from agentkit.budget import CeilingReached, Terms
 from agentkit.cases import Case, WorkloadError, read_cases, read_json_lines
 
 __all__ = ["Limits", "build_live", "build_scripted", "check_database", "read_cases"]
@@ -369,11 +369,26 @@ class LiveToolAgent(ToolAgent):
     name = LIVE_NAME
     is_live = True
 
-    def __init__(self, model: str, ceiling: Ceiling, price, client, system: str, database: Path, dataset_id: str, limits: Limits):
+    def __init__(self, model: str, client, system: str, database: Path, dataset_id: str, limits: Limits):
         super().__init__(database, dataset_id, limits)
         self.settings = {"model": model, "configuration": LIVE_CONFIGURATION, "system_text_sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()} | self.settings
         self._model, self._client, self._system = model, client, system
-        self.meter = live.Meter(model, ceiling, price)
+        self.budget_names = (model, LIVE_NAME)
+        self.meter: live.Meter | None = None
+
+    def bind(self, terms: Terms) -> None:
+        """The budget's terms for this invocation, given by the harness before the first call."""
+        self.meter = live.Meter.under(self._model, terms)
+
+    def answer(self, case: Case, repeat: int) -> Answer | None:
+        if self.meter.priced:
+            return super().answer(case, repeat)
+        try:
+            answer = super().answer(case, repeat)
+        except RunStopped as stopped:
+            stopped.fields = live.unpriced_fields(stopped.fields)
+            raise
+        return None if answer is None else Answer(fields=live.unpriced_fields(answer.fields))
 
     def _ask(self, episode: Episode, max_tokens: int) -> Turn:
         body = {
@@ -420,8 +435,8 @@ def build_scripted(script: Path, workload_dir: Path, database: Path, limits: Lim
     return ScriptedToolAgent(script, database, check_database(workload_dir, database), limits)
 
 
-def build_live(*, live_flag: bool, model: str | None, environ, ceiling: Ceiling, price_of, workload_dir: Path, database: Path, limits: Limits = Limits()) -> LiveToolAgent:
-    """The live tool-using adapter, or `LiveRefused` (or `WorkloadError`) before any call."""
+def build_live(*, live_flag: bool, model: str | None, environ, workload_dir: Path, database: Path, limits: Limits = Limits()) -> LiveToolAgent:
+    """The live tool-using adapter, or `LiveRefused` (or `WorkloadError`) before any call. The harness binds it to the budget's terms for its model before its first call."""
     key = live.check_request(live=live_flag, model=model, environ=environ, what="the live tool-using agent")
     dataset_id = check_database(workload_dir, database)
-    return LiveToolAgent(model, ceiling, price_of(model), live.AnthropicClient(key), system_text(workload_dir), database, dataset_id, limits)
+    return LiveToolAgent(model, live.AnthropicClient(key), system_text(workload_dir), database, dataset_id, limits)

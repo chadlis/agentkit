@@ -110,15 +110,13 @@ def _start(args: argparse.Namespace) -> str:
         else:
             if args.script is not None:
                 raise WorkloadError("--script is for scripted-tools")
-            limits = budget.load()
-            adapter = agent.build_live(live_flag=args.live, model=args.model, environ=os.environ, ceiling=limits.live, price_of=limits.price, workload_dir=args.workload_dir, database=args.database)
+            adapter = agent.build_live(live_flag=args.live, model=args.model, environ=os.environ, workload_dir=args.workload_dir, database=args.database)
     elif args.script is not None or args.database is not None:
         raise WorkloadError("--script and --database are for the tool-using adapters")
     elif args.adapter == live.NAME:
         if args.fixture is not None:
             raise WorkloadError("--fixture is for the scripted adapter")
-        limits = budget.load()
-        adapter = live.build(live=args.live, model=args.model, environ=os.environ, ceiling=limits.live, price_of=limits.price)
+        adapter = live.build(live=args.live, model=args.model, environ=os.environ)
     else:
         if args.fixture is None or args.model is not None or args.live:
             raise WorkloadError("the scripted adapter needs --fixture, and takes neither --model nor --live")
