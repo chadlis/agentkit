@@ -87,10 +87,11 @@ def test_a_spend_ceiling_bounds_the_output_tokens_of_a_call_and_stops_the_run_wi
     assert len(fake_client) == 2
 
 
-def test_a_live_run_without_a_price_for_its_model_is_refused_before_any_call(five_cases, fake_client, monkeypatch):
+def test_a_live_run_without_a_price_or_a_cap_for_its_model_is_refused_with_exit_8_before_any_call(five_cases, fake_client, monkeypatch):
     write_budget(live={"calls": 5, "tokens": 100000, "usd": 10}, prices={})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
-    assert (live_run(five_cases, "--live"), len(fake_client), read_records()) == (2, 0, [])
+    assert (live_run(five_cases, "--live"), len(fake_client)) == (8, 0)
+    assert [(record["status"], record["reason"], record["pairs"]) for record in read_records()] == [("refused", "no_price_or_cap", [])]
 
 
 def test_a_live_run_under_a_zero_ceiling_exits_8_with_a_refused_record_and_no_call(five_cases, fake_client, monkeypatch):

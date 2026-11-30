@@ -36,13 +36,21 @@ def prepare_run(partition: str, adapter: str, configuration: dict | None, ledger
 def admit(partition: str, adapter, ledger_dir: Path = ledger.LEDGER_DIR, budget_file: Path = budget.BUDGET_FILE) -> tuple[budget.Budget, dict, list[dict]]:
     """Checks, in this order, that no stop is open and that the run of `adapter` on `partition` exceeds no limit of the budget; returns the budget, the stop rules and the ledger's records.
 
+    A live adapter (`is_live`) names its budget entries in `budget_names` (its model id, then its adapter name) and is given the terms of the first that has a price or an unpriced entry through `bind(terms)`, before its first call; with neither, the run is refused (`no_price_or_cap`).
+
     A refused run is recorded `refused` in `ledger_dir`, with `stop_open` or the limit as its reason, and raises `StopOpen` or `BudgetRefused`."""
     limits, rules, records = prepare_run(partition, adapter.name, adapter.settings, ledger_dir, budget_file)
+    is_live = getattr(adapter, "is_live", False)
+    names = tuple(getattr(adapter, "budget_names", ())) if is_live else ()
+    terms = limits.terms(*names) if is_live else None
     try:
-        budget.check_run(limits, records, partition, adapter.settings, getattr(adapter, "is_live", False))
+        budget.check_run(limits, records, partition, adapter.settings, is_live, terms, names)
     except budget.BudgetRefused as refusal:
         ledger.refuse_run(ledger_dir, partition=partition, adapter=adapter.name, configuration=adapter.settings, reason=refusal.reason)
         raise
+    if is_live:
+        # A budgeted adapter counts every attempt against these terms: its price, or its unpriced caps.
+        adapter.bind(terms)
     return limits, rules, records
 
 
@@ -52,7 +60,8 @@ def run(workload_dir: Path, partition: str, adapter, ledger_dir: Path = ledger.L
     The held-out Partition outside the evaluator entry point is recorded `refused`, with no pair and no adapter call, and raises `HeldOutRefused`.
     A run that would exceed a limit of the budget is recorded `refused` with the limit as its reason, with no adapter call, and raises `BudgetRefused`.
     While a stop is open, the run is recorded `refused` with the reason `stop_open`, with no adapter call, and raises `StopOpen`.
-    An adapter that raises `RunStopped` (the live ceiling, a provider error) stops the run, which is closed `failed` with its reason, and fires no stop rule.
+    A run with neither a price nor an unpriced entry for a live adapter is recorded `refused` with the reason `no_price_or_cap`.
+    An adapter that raises `RunStopped` (the live ceiling or an unpriced cap, a provider error) stops the run, which is closed `failed` with its reason, and fires no stop rule.
     A `failed` answer without `metadata.reason` closes the run `failed` without a reason, which is never exported, and raises `WorkloadError`.
     A completed run that fires a rule of `stops.json` writes its stop file, and its record names the stop.
     Every Case is run `repeats` times, repeat 0 to `repeats` - 1; fewer than 1 is invalid input, refused before anything is recorded."""

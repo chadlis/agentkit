@@ -1,6 +1,6 @@
 """The `live` adapter: asks an Anthropic model each Case's question, opt-in and bounded (`docs/design.md`, section 5).
 
-It needs `--live`, a key in `AGENTKIT_ANTHROPIC_API_KEY` and a price for its model in `budget.json`, and checks the ceiling of the invocation before each attempt, a retry included. Tests replace `AnthropicClient` (or `urllib.request.urlopen` under it); none holds a real key."""
+It needs `--live`, a key in `AGENTKIT_ANTHROPIC_API_KEY` and, in `budget.json`, a price for its model or an unpriced entry that caps it, and checks the ceiling of the invocation before each attempt, a retry included. Tests replace `AnthropicClient` (or `urllib.request.urlopen` under it); none holds a real key."""
 
 import email.utils
 import http.client
@@ -20,7 +20,7 @@ from time import monotonic
 
 from agentkit.adapters import RunStopped
 from agentkit.adapters.scripted import Answer
-from agentkit.budget import Ceiling, CeilingReached, Price
+from agentkit.budget import DURATION_CEILING, Allowance, Ceiling, CeilingReached, Price, Terms
 from agentkit.cases import Case, WorkloadError
 
 NAME = "live"
@@ -70,7 +70,7 @@ sleep = time.sleep
 
 
 class LiveRefused(WorkloadError):
-    """The live adapter was asked for without `--live`, a key, a model id or a price: no call is made."""
+    """The live adapter was asked for without `--live`, a key or a model id: no call is made."""
 
 
 class MalformedReply(ValueError):
@@ -199,10 +199,22 @@ def check_request(*, live: bool, model: str | None, environ, what: str = "the li
     return key
 
 
-def build(*, live: bool, model: str | None, environ, ceiling: Ceiling, price_of) -> "LiveAdapter":
-    """The adapter, or `LiveRefused` before any call. `price_of(model)` raises when the budget holds no price."""
+def build(*, live: bool, model: str | None, environ) -> "LiveAdapter":
+    """The adapter, or `LiveRefused` before any call. The harness binds it to the budget's terms for its model before its first call."""
     key = check_request(live=live, model=model, environ=environ)
-    return LiveAdapter(model, ceiling, price_of(model), AnthropicClient(key))
+    return LiveAdapter(model, AnthropicClient(key))
+
+
+def unpriced_fields(fields: dict | None) -> dict | None:
+    """`fields` with every cost unknown (`null`): an unpriced model's spend is never counted as 0."""
+    if fields is None:
+        return None
+    fields = dict(fields)
+    if isinstance(fields.get("usage"), dict):
+        fields["usage"] = {name: measures | {"cost_usd": None} if isinstance(measures, dict) else measures for name, measures in fields["usage"].items()}
+    if isinstance(fields.get("metadata"), dict) and "charged_usd" in fields["metadata"]:
+        fields["metadata"] = fields["metadata"] | {"charged_usd": None}
+    return fields
 
 
 def _retry_after(headers) -> float | None:
@@ -301,21 +313,36 @@ class Call:
 
 
 class Meter:
-    """The live ceiling of one invocation, counted over every attempt, and the retries. A retry is a call; an attempt that may have reached the provider without a reply is charged its whole bound."""
+    """The live ceiling of one invocation, counted over every attempt, and the retries. A retry is a call; an attempt that may have reached the provider without a reply is charged its whole bound.
 
-    def __init__(self, model: str, ceiling: Ceiling, price: Price):
+    With no `price` (an unpriced entry of the budget), the spend is not counted, only the calls, the tokens and, with `seconds`, the time since the first attempt; the adapter's lines then give every cost as unknown (`unpriced_fields`)."""
+
+    def __init__(self, model: str, ceiling: Ceiling, price: Price | None, seconds: float | None = None):
         self.model, self._ceiling, self._price = model, ceiling, price
-        self.calls = 0
-        self.tokens = 0
+        self.priced = price is not None
+        self.allowance = Allowance(Terms(model, ceiling, price, seconds))
         self.usd = 0.0
 
+    @classmethod
+    def under(cls, model: str, terms: Terms) -> "Meter":
+        return cls(model, terms.ceiling, terms.price, terms.seconds)
+
+    @property
+    def calls(self) -> int:
+        return self.allowance.calls
+
+    @property
+    def tokens(self) -> int:
+        return self.allowance.tokens
+
     def output_bound(self, input_bound: int, most: int = MAX_OUTPUT_TOKENS) -> int:
-        """The output tokens the next attempt may use within the ceiling, at most `most`; raises `CeilingReached` when that is too few."""
-        if self.calls >= self._ceiling.calls:
-            raise CeilingReached("call_ceiling")
-        by_tokens = self._ceiling.tokens - self.tokens - input_bound
+        """The output tokens the next attempt may use within the ceiling, at most `most`; raises `CeilingReached` when that is too few, or when the calls or the seconds are spent."""
+        self.allowance.check()
+        by_tokens = self.allowance.tokens_left() - input_bound
         if by_tokens < MIN_OUTPUT_TOKENS:
             raise CeilingReached("token_ceiling")
+        if not self.priced:
+            return min(most, by_tokens)
         left = self._ceiling.usd - self.usd - input_bound * CACHE_PRICE_FACTOR * self._price.input_usd_per_mtok / 1e6
         by_cost = math.floor(left * 1e6 / self._price.output_usd_per_mtok)
         if by_cost < MIN_OUTPUT_TOKENS:
@@ -323,9 +350,10 @@ class Meter:
         return min(most, by_tokens, by_cost)
 
     def charge(self, input_tokens: int, output_tokens: int, cache_tokens: int = 0) -> tuple[int, float]:
+        """Counts an attempt's tokens and returns them with their cost; unpriced, the cost is 0 here and unknown in the lines."""
         tokens = input_tokens + output_tokens
-        cost = ((input_tokens + (CACHE_PRICE_FACTOR - 1) * cache_tokens) * self._price.input_usd_per_mtok + output_tokens * self._price.output_usd_per_mtok) / 1e6
-        self.tokens += tokens
+        cost = ((input_tokens + (CACHE_PRICE_FACTOR - 1) * cache_tokens) * self._price.input_usd_per_mtok + output_tokens * self._price.output_usd_per_mtok) / 1e6 if self.priced else 0.0
+        self.allowance.spend(tokens=tokens)
         self.usd += cost
         return tokens, cost
 
@@ -369,7 +397,7 @@ class Meter:
             if time_left is not None and time_left() < MIN_ATTEMPT_SECONDS:
                 raise time_up()
             attempts += 1
-            self.calls += 1
+            self.allowance.spend(calls=1)
             sent = monotonic()
             try:
                 completion = send(max_tokens)
@@ -393,6 +421,11 @@ class Meter:
                     # A client error, or the last attempt: the run stops, whatever time is left.
                     fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started)
                     raise RunStopped(PROVIDER_ERROR, f"the call for {label} failed: {type(error).__name__}", fields) from error
+                seconds_left = self.allowance.seconds_left()
+                if seconds_left is not None and wait + MIN_ATTEMPT_SECONDS > seconds_left:
+                    # The duration cap refuses the retry: it is not waited for.
+                    fields = self.failed_line(PROVIDER_ERROR, error, spent, attempts, started, retry_refused_by=DURATION_CEILING)
+                    raise RunStopped(DURATION_CEILING, f"the retry for {label} is refused: {DURATION_CEILING}", fields) from error
                 if time_left is not None and wait + MIN_ATTEMPT_SECONDS > time_left():
                     raise time_up() from error
                 sleep(wait)
@@ -423,12 +456,28 @@ class LiveAdapter:
     name = NAME
     is_live = True
 
-    def __init__(self, model: str, ceiling: Ceiling, price: Price, client):
+    def __init__(self, model: str, client):
         self.settings = {"model": model}
         self._model, self._client = model, client
-        self.meter = Meter(model, ceiling, price)
+        # By its model id only (`budget.MODEL_ADAPTERS`).
+        self.budget_names = (model,)
+        self.meter: Meter | None = None
+
+    def bind(self, terms: Terms) -> None:
+        """The budget's terms for this invocation, given by the harness before the first call."""
+        self.meter = Meter.under(self._model, terms)
 
     def answer(self, case: Case, repeat: int) -> Answer:
+        if self.meter.priced:
+            return self._answer(case, repeat)
+        try:
+            answer = self._answer(case, repeat)
+        except RunStopped as stopped:
+            stopped.fields = unpriced_fields(stopped.fields)
+            raise
+        return Answer(fields=unpriced_fields(answer.fields))
+
+    def _answer(self, case: Case, repeat: int) -> Answer:
         """One answer, after at most `MAX_ATTEMPTS` attempts. A reply the kit cannot use as an answer (cut, empty, refused) is a `failed` answer and the run goes on; a provider that keeps failing or refuses the request, or a reply that is not the API's, stops the run with a `failed` line."""
         input_bound = len(case.question.encode("utf-8")) + FRAMING_TOKENS
         call = self.meter.attempt(lambda max_tokens: self._client.complete(self._model, case.question, max_tokens), input_bound, case.case_id)
