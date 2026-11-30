@@ -59,8 +59,12 @@ def test_a_local_reading_of_a_team_folder_is_assessed_and_decided_by_the_pinned_
     work = kit_clone(tmp_path)
     (work / "acceptance.json").write_text(json.dumps(ACCEPTANCE), encoding="utf-8")
     out = tmp_path / "published"
-    done = evaluate_local(work, folders, out)
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    done = evaluate_local(work, folders, out, env={"TMPDIR": str(system_tmp)})
     assert done.returncode == 0, done.stdout + done.stderr
+    # Hypotrail's temporary files, too, went in the working folder.
+    assert list(system_tmp.iterdir()) == []
     assert sorted(path.name for path in out.iterdir()) == ["aggregate.json", "reading.jsonl", "review.json"]
     aggregate = json.loads((out / "aggregate.json").read_text(encoding="utf-8"))
     review = json.loads((out / "review.json").read_text(encoding="utf-8"))

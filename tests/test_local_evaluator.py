@@ -41,6 +41,9 @@ if command == "init":
 elif command == "import":
     study = pathlib.Path(option("--study"))
     (study / "imported.jsonl").write_text(pathlib.Path(option("--source")).read_text(encoding="utf-8"), encoding="utf-8")
+    # A temporary copy, as a tool may make one: it must land in the reading's working folder.
+    import tempfile
+    pathlib.Path(tempfile.gettempdir(), "fake-hypotrail-import.jsonl").write_text(pathlib.Path(option("--source")).read_text(encoding="utf-8"), encoding="utf-8")
     printed = {"observation_set_id": "synthetic-observations"}
 elif command == "assess":
     study = pathlib.Path(option("--study"))
@@ -248,8 +251,12 @@ def test_an_error_after_the_reservation_spends_it_and_shows_no_held_out_text(tea
     assert [path.name for path in Path("published").iterdir()] == ["reading.jsonl"]
 
 
-def test_no_file_outside_the_held_out_working_folder_holds_a_case_or_an_answer(team, tmp_path):
+def test_no_file_outside_the_held_out_working_folder_holds_a_case_or_an_answer(team, tmp_path, monkeypatch):
     read, folders, texts = team
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(system_tmp))
+    monkeypatch.setattr(evaluator_local.tempfile, "tempdir", None)
     assert read() == 0
     assert read("second", "published-second") == 0
     held = folders["held"]
@@ -257,6 +264,8 @@ def test_no_file_outside_the_held_out_working_folder_holds_a_case_or_an_answer(t
     holding = sorted(str(path.relative_to(tmp_path)) for path in written if any(text in path.read_text(encoding="utf-8", errors="replace") for text in texts))
     assert holding == []
     assert list(folders["work"].iterdir()) == []
+    assert list(system_tmp.iterdir()) == []
+    assert os.environ["TMPDIR"] == str(system_tmp)
 
 
 def test_the_reading_marks_its_process_evaluator_so_that_it_cannot_write_human_or_relayed(team, tmp_path):
@@ -383,3 +392,26 @@ def test_outside_the_local_entry_point_the_held_out_partition_is_still_refused(t
         assert evaluator.inside()
     assert not evaluator.inside()
     assert os.environ["AGENTKIT_PROCESS"] == "evaluator"
+
+
+def test_reservations_inside_out_are_refused(team):
+    _, folders, _ = team
+    out = folders["reservations"].parent
+    assert main([
+        "evaluate", "--local", "--workload-dir", str(folders["held"] / WORKLOAD), "--candidate", "first", "--out", str(out),
+        "--work-dir", str(folders["work"]), "--reservations-dir", str(folders["reservations"]),
+    ]) == 2
+    assert reservation_lines(folders) == []
+
+
+@pytest.mark.parametrize("broken", ["no-held-out-cases", "no-references"])
+def test_a_held_out_folder_the_reading_cannot_use_is_refused_before_a_place_is_spent(team, broken):
+    read, folders, _ = team
+    held = folders["held"] / WORKLOAD
+    if broken == "no-held-out-cases":
+        (held / "cases" / "held-out.jsonl").unlink()
+    else:
+        (held / "references" / "references.jsonl").unlink()
+    assert read() == 2
+    assert reservation_lines(folders) == []
+    assert not Path("published").exists()

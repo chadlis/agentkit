@@ -75,7 +75,7 @@ def _locked(file) -> None:
     try:
         import fcntl
     except ImportError:
-        # Without POSIX locks two local readings started at once are not serialized; the chain still refuses the later append if they interleave.
+        # Without POSIX locks two local readings started at once are not serialized: both can append the same next line, and the next replay then closes the gate (docs/design.md, section 3).
         return
     fcntl.flock(file.fileno(), fcntl.LOCK_EX)
 

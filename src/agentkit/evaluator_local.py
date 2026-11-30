@@ -5,6 +5,7 @@ It is a guard in code, not a wall, and it says so. It reads one frozen Configura
 The GitHub mode (`agentkit.evaluator_job`) is unchanged: the twin's held-out set is refused here (exit 9), and read by the evaluator job only."""
 
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from agentkit import budget, decisions, evaluator, evaluator_job, local_reservations, readings, rules, stops
 from agentkit.adapters.scripted import FixtureError, ScriptedAdapter
-from agentkit.cases import WorkloadError
+from agentkit.cases import WorkloadError, read_cases
 from agentkit.conductor import CONFIGURATION, HypotrailFailed
 
 # The public twin's Workload: its held-out set stays the GitHub mode's.
@@ -22,10 +23,18 @@ TWIN = "chinook_prose"
 ACTOR = "local"
 PUBLISHED = ("aggregate.json", "review.json")
 KIT_ROOT = Path(__file__).resolve().parents[2]
+TEMPORARY_VARIABLES = ("TMPDIR", "TEMP", "TMP")
+
+
+def _git(*args: str) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", *args], capture_output=True, text=True)
+    except OSError:
+        raise WorkloadError("the local mode needs git, to name the kit's commit and to find the repositories its folders must be outside of") from None
 
 
 def _toplevel(directory: Path) -> Path | None:
-    done = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    done = _git("-C", str(directory), "rev-parse", "--show-toplevel")
     return Path(done.stdout.strip()).resolve() if done.returncode == 0 and done.stdout.strip() else None
 
 
@@ -48,7 +57,7 @@ def _outside_repositories(folder: Path, option: str) -> None:
 
 def kit_source() -> tuple[str, str]:
     """The kit's commit and the Hypotrail commit it is pinned to (`hypotrail.pin`), as the local report names them. Neither is verified against the code that runs."""
-    head = subprocess.run(["git", "-C", str(KIT_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True)
+    head = _git("-C", str(KIT_ROOT), "rev-parse", "HEAD")
     commit = head.stdout.strip()
     if head.returncode != 0 or readings.COMMIT.fullmatch(commit) is None:
         raise WorkloadError("the local mode runs from a git checkout of agentkit: the report names its commit")
@@ -82,6 +91,22 @@ def _refuse_twin(workload_dir: Path) -> None:
         raise evaluator.HeldOutRefused(f"the {TWIN} twin's {evaluator.HELD_OUT} Partition is read only by the GitHub mode, in a job of {evaluator.WORKFLOW}")
 
 
+def _readable(workload_dir: Path, out: Path) -> None:
+    read_cases(workload_dir, evaluator.HELD_OUT)
+    try:
+        references = json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))["references"]
+        found = (workload_dir / references).is_file()
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError):
+        found = False
+    if not found:
+        raise WorkloadError(f"{workload_dir}: workload.json names no References file that exists")
+    existing = out.resolve()
+    while not existing.exists():
+        existing = existing.parent
+    if not existing.is_dir() or not os.access(existing, os.W_OK | os.X_OK):
+        raise WorkloadError(f"--out {out} cannot be made: {existing} is not a writable directory")
+
+
 def check(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservations_dir: Path) -> None:
     """The checks made before anything is read or written; a refusal records nothing."""
     if CONFIGURATION.fullmatch(candidate) is None:
@@ -93,6 +118,8 @@ def check(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reserva
     _outside_repositories(work_dir, "--work-dir")
     if out.resolve().is_relative_to(work_dir.resolve()):
         raise WorkloadError(f"--out {out} is inside --work-dir, which the reading empties")
+    if reservations_dir.resolve().is_relative_to(out.resolve()):
+        raise WorkloadError(f"--reservations-dir {reservations_dir} is inside --out, where only the three published files go")
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise WorkloadError(f"{out} holds files: the published directory is empty or new, so that only the aggregate report leaves the reading")
     _refuse_twin(workload_dir)
@@ -115,17 +142,26 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
         except FixtureError as error:
             raise WorkloadError(error.keyless) from None
         configuration = readings.digest(adapter.settings)
+        # What would fail the reading for want of input is checked before a place is spent: the held-out Cases can be read, the References file is there, and OUT can be made.
+        _readable(workload_dir, out)
         reservation = local_reservations.reserve(
             reservations_dir, limits, rule, candidate=candidate, configuration_digest=configuration,
             kit_commit=kit_commit, hypotrail_commit=hypotrail_commit,
         )
         reading_id = reservation.reading_id
-        readings.write(out, candidate, configuration, kit_commit, reading_id, "failed")
+        readings.write(out, candidate, configuration, kit_commit, reading_id, "failed", local=True)
         # SIGTERM raises, as SIGINT does, so that the `finally` below deletes the temporary directory.
         previous = signal.signal(signal.SIGTERM, evaluator_job._terminated)
         work = None
+        saved = {name: os.environ.get(name) for name in TEMPORARY_VARIABLES}
+        saved_tempdir = tempfile.tempdir
         try:
             work = Path(tempfile.mkdtemp(prefix="agentkit-evaluator-", dir=work_dir))
+            # Every temporary file of the reading, and of the Hypotrail commands it starts, goes in the working folder too.
+            (work / "tmp").mkdir()
+            for name in TEMPORARY_VARIABLES:
+                os.environ[name] = str(work / "tmp")
+            tempfile.tempdir = str(work / "tmp")
             source = rules.local_proxy_source(decisions.KIT, kit_commit, reading_id, configuration, rule)
             counts, hypotrail, review = evaluator_job.study_reading(workload_dir, adapter, work, f"local-{reservation.number}", rule, source, candidate)
             aggregate = {
@@ -140,7 +176,7 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
             }
             (out / "aggregate.json").write_text(json.dumps(aggregate, indent=2) + "\n", encoding="utf-8")
             (out / "review.json").write_text(json.dumps(review, indent=2) + "\n", encoding="utf-8")
-            readings.write(out, candidate, configuration, kit_commit, reading_id, "completed")
+            readings.write(out, candidate, configuration, kit_commit, reading_id, "completed", local=True)
         except BaseException as error:
             for name in PUBLISHED:
                 (out / name).unlink(missing_ok=True)
@@ -149,6 +185,12 @@ def read(workload_dir: Path, candidate: str, out: Path, work_dir: Path, reservat
             # Its message, or a traceback, could name a held-out Case.
             raise evaluator_job.ReadingFailed(f"the reading failed on a {type(error).__name__}") from None
         finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+            tempfile.tempdir = saved_tempdir
             if work is not None:
                 shutil.rmtree(work, ignore_errors=True)
             signal.signal(signal.SIGTERM, previous)

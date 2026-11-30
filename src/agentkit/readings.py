@@ -27,22 +27,22 @@ def digest(settings) -> str:
     return hashlib.sha256(json.dumps(settings, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-def _well_formed(item) -> bool:
+def _well_formed(item, local: bool = False) -> bool:
     return (
         isinstance(item, dict) and set(item) == set(KEYS)
         and all(isinstance(item[key], str) for key in KEYS)
         and CONFIGURATION.fullmatch(item["candidate"]) is not None
         and DIGEST.fullmatch(item["configuration_digest"]) is not None
         and COMMIT.fullmatch(item["job_commit"]) is not None
-        and (JOB_RUN.fullmatch(item["job_run"]) is not None or LOCAL_RUN.fullmatch(item["job_run"]) is not None)
+        and (LOCAL_RUN if local else JOB_RUN).fullmatch(item["job_run"]) is not None
         and item["status"] in STATUSES
     )
 
 
-def write(out: Path, candidate: str, configuration: str, job_commit: str, job_run: str, status: str) -> None:
-    """Write the job's metadata separately from the aggregate report."""
+def write(out: Path, candidate: str, configuration: str, job_commit: str, job_run: str, status: str, local: bool = False) -> None:
+    """Write the job's metadata separately from the aggregate report; a `local` reading is named by its local reservation, the job's by its run."""
     item = dict(zip(KEYS, (candidate, configuration, job_commit, job_run, status), strict=True))
-    if not _well_formed(item):
+    if not _well_formed(item, local):
         raise RecordError("the job cannot name its reading in the committed record")
     temporary = out / f".{LINE_FILE}.tmp"
     try:
