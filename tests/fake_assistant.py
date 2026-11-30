@@ -35,6 +35,8 @@ def reply(plan: dict, request: dict) -> dict | None:
     usage = {"calls": 1, "input_tokens": 10, "output_tokens": 5, "cost": 0.001}
     if kind == "sleep":
         time.sleep(SLEEP_SECONDS)
+    if kind == "slow":
+        time.sleep(0.4)
     if kind == "empty":
         return None
     if kind == "fail":
@@ -49,7 +51,7 @@ def reply(plan: dict, request: dict) -> dict | None:
         "usage": usage,
         "settings": {"model": "fake-model", "temperature": 0},
     }
-    if kind == "no_usage":
+    if kind in ("no_usage", "slow"):
         del answer["usage"]
     if kind == "wrong_pair":
         answer["case_id"] = "NOT-" + request["case_id"]

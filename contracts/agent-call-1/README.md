@@ -25,7 +25,7 @@ JSON Schema 2020-12. The kit checks a reply with the standard library (`agentkit
 - An echoed `case_id` or `repeat` must name the pair asked: a reply for another pair is refused. In the `command` form, output that answers no request (a second line, a log line) fails the next call and ends the process.
 - The reply is strict JSON: `NaN` and `Infinity` are refused. A count is a JSON integer written without a fraction: the kit refuses `1.0`, which JSON Schema's `integer` accepts.
 - A reply that is not this contract, an empty reply, a timeout, an error status or a process that ended is the kit's `failed` line, with its reason in `metadata.reason` and `metadata.failed_by` `agentkit`. A `failed` reply keeps the assistant's `failure_reason` as `metadata.reason`, with `failed_by` `assistant`.
-- Unknown token counts are `null`, never 0; the kit's budget then counts them as spending what is left, and the run stops at the next pair (`docs/design.md`, section 5). An assistant whose call cost no token reports 0.
+- Unknown token counts are `null`, never 0. Under a token bound (a price, an unpriced `max_tokens`), the kit's budget counts them as spending what is left, and the run stops at the next pair; under caps of calls or seconds only, the run goes on (`docs/design.md`, section 5). An assistant whose call cost no token reports 0.
 
 ## Examples
 

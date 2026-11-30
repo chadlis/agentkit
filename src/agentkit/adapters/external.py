@@ -387,6 +387,11 @@ class ExternalAdapter:
         if price is not None and self.allowance.tokens * max(price.input_usd_per_mtok, price.output_usd_per_mtok) / 1e6 >= self.allowance.terms.ceiling.usd:
             raise CeilingReached("cost_ceiling")
 
+    def _spend_unknown(self) -> None:
+        """A call whose tokens are unknown. Under a token bound (a price, an unpriced `max_tokens`) they leave none, so the next call stops at the token ceiling, never under-counted; under caps of calls or seconds only, no token bound applies and the run goes on. The call itself was counted before it was made."""
+        if self.allowance.terms.token_cap:
+            self.allowance.spend(tokens=None)
+
     def answer(self, case: Case, repeat: int) -> Answer:
         """One call, counted before it is made; its reply, or a `failed` line. Raises `CeilingReached` only before a call, which leaves the pair `missing`."""
         self._check()
@@ -401,7 +406,7 @@ class ExternalAdapter:
             raw = self._assistant.call(request, seconds)
             reply = check_reply(parse_reply(raw) if isinstance(raw, (bytes, bytearray)) else raw, case.case_id, repeat)
         except CallFailed as failed:
-            self.allowance.spend(tokens=None)
+            self._spend_unknown()
             latency = monotonic() - started
             return Answer(fields={
                 "observation_status": "failed",
@@ -411,9 +416,11 @@ class ExternalAdapter:
         latency = monotonic() - started
         usage = reply.get("usage", {})
         tokens = usage["input_tokens"] + usage["output_tokens"] if _count(usage.get("input_tokens")) and _count(usage.get("output_tokens")) else None
-        # Unknown tokens leave none: the next call stops at the token ceiling, never under-counted.
-        self.allowance.spend(tokens=tokens)
-        metadata = {"elapsed_seconds": latency, "assistant_calls": usage.get("calls")}
+        if tokens is None:
+            self._spend_unknown()
+        else:
+            self.allowance.spend(tokens=tokens)
+        metadata = {"elapsed_seconds": latency, "assistant_calls": usage.get("calls"), "input_tokens": usage.get("input_tokens"), "output_tokens": usage.get("output_tokens")}
         if "settings" in reply:
             metadata["assistant_settings"] = reply["settings"]
         fields = {"observation_status": reply["observation_status"]}

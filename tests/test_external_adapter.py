@@ -48,6 +48,10 @@ def workload(tmp_path) -> Path:
     return directory
 
 
+# A token cap: a call whose tokens are unknown stops the run at the next pair.
+TOKEN_CAP = {"max_calls": 20, "max_tokens": 1000}
+
+
 def allow_external(**caps) -> None:
     """The working directory's budget with an unpriced entry for the external adapter."""
     data = json.loads(Path("budget.json").read_text(encoding="utf-8"))
@@ -168,8 +172,8 @@ def test_the_command_process_is_started_once_and_ends_with_the_run(workload, tmp
     assert len(plan.requests()) == 6
 
 
-def test_a_command_that_times_out_gives_a_failed_line_and_the_unknown_tokens_stop_the_run(workload, tmp_path):
-    allow_external()
+def test_under_a_token_cap_a_command_that_times_out_gives_a_failed_line_and_the_unknown_tokens_stop_the_run(workload, tmp_path):
+    allow_external(**TOKEN_CAP)
     plan = Plan(tmp_path, D02="sleep")
     assert run(workload, "--command", command_for(plan), "--timeout", "1") == cli.EXIT_BUDGET
     record = last_record()
@@ -191,7 +195,7 @@ def test_a_command_that_times_out_gives_a_failed_line_and_the_unknown_tokens_sto
     ("nan", external.MALFORMED_REPLY),
 ])
 def test_a_command_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason_never_a_crash(workload, tmp_path, behaviour, reason):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     plan = Plan(tmp_path, D01=behaviour)
     assert run(workload, "--command", command_for(plan)) == cli.EXIT_BUDGET
     record = last_record()
@@ -202,7 +206,7 @@ def test_a_command_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason_nev
 
 
 def test_a_command_that_writes_a_line_no_request_asked_for_fails_the_next_call_and_is_stopped(workload, tmp_path):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     plan = Plan(tmp_path, D01="two_lines")
     assert run(workload, "--command", command_for(plan)) == cli.EXIT_BUDGET
     lines = by_case(export(tmp_path, last_record()["run_id"]))
@@ -213,7 +217,7 @@ def test_a_command_that_writes_a_line_no_request_asked_for_fails_the_next_call_a
 
 
 def test_a_command_that_cannot_start_is_a_failed_line(workload, tmp_path):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     assert run(workload, "--command", str(tmp_path / "no-such-assistant")) == cli.EXIT_BUDGET
     lines = by_case(export(tmp_path, last_record()["run_id"]))
     assert lines["D01"]["metadata"]["reason"] == external.ASSISTANT_UNAVAILABLE
@@ -241,7 +245,7 @@ def test_the_http_form_posts_once_per_call_to_its_url_and_exports_produced_and_f
     ("sleep", external.TIMEOUT, ("--timeout", "1")),
 ])
 def test_an_http_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason(workload, tmp_path, server, behaviour, reason, options):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     plan = Plan(tmp_path, D01=behaviour)
     server["plan"] = str(plan.path)
     assert run(workload, "--url", server["url"], *options) == cli.EXIT_BUDGET
@@ -253,7 +257,7 @@ def test_an_http_reply_the_kit_cannot_use_is_a_failed_line_with_its_reason(workl
 
 
 def test_an_unreachable_url_is_a_failed_line(workload, tmp_path):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     # A port this process holds and does not listen on: the connection is refused.
     with socket.socket() as held:
         held.bind(("127.0.0.1", 0))
@@ -279,7 +283,7 @@ def test_the_python_form_answers_through_its_class(workload, tmp_path, monkeypat
     ("unwritable", external.MALFORMED_REPLY),
 ])
 def test_a_python_call_that_returns_nothing_or_raises_is_a_failed_line(workload, tmp_path, monkeypatch, behaviour, reason):
-    allow_external()
+    allow_external(**TOKEN_CAP)
     plan = Plan(tmp_path, D01=behaviour)
     monkeypatch.setenv("AGENTKIT_FAKE_PLAN", str(plan.path))
     assert run(workload, "--python", "fake_assistant:FakeAssistant") == cli.EXIT_BUDGET
@@ -436,3 +440,72 @@ def test_the_harness_closes_an_adapter_whatever_ended_the_run(workload):
         harness.run(workload, "dev", Closing())
     assert Closing.closed
 
+
+
+def test_under_a_calls_only_cap_a_reply_without_token_counts_is_recorded_and_every_pair_is_answered(workload, tmp_path):
+    allow_external(max_calls=3)
+    plan = Plan(tmp_path, D01="no_usage", D02="no_usage", D03="no_usage")
+    assert run(workload, "--command", command_for(plan)) == 0
+    record = last_record()
+    assert record["status"] == "completed"
+    lines = by_case(export(tmp_path, record["run_id"]))
+    assert [line["observation_status"] for line in lines.values()] == ["produced", "produced", "produced"]
+    assert {line["usage"]["assistant"]["tokens"] for line in lines.values()} == {None}
+    assert {(line["metadata"]["input_tokens"], line["metadata"]["output_tokens"]) for line in lines.values()} == {(None, None)}
+
+
+def test_under_a_calls_only_cap_a_run_without_token_counts_stops_exactly_at_max_calls(workload, tmp_path):
+    allow_external(max_calls=4)
+    plan = Plan(tmp_path, D01="no_usage", D02="no_usage", D03="no_usage")
+    assert run(workload, "--command", command_for(plan), "--repeats", "2") == cli.EXIT_BUDGET
+    record = last_record()
+    assert (record["status"], record["reason"]) == ("failed", "call_ceiling")
+    lines = export(tmp_path, record["run_id"])
+    assert [line["observation_status"] for line in lines] == ["produced"] * 4 + ["missing"] * 2
+    assert {line["metadata"]["reason"] for line in lines[4:]} == {"call_ceiling"}
+    assert len(plan.requests()) == 4
+
+
+def test_under_a_calls_only_cap_a_failed_call_is_counted_and_the_run_goes_on(workload, tmp_path):
+    allow_external(max_calls=2)
+    plan = Plan(tmp_path, D01="garbage")
+    assert run(workload, "--command", command_for(plan)) == cli.EXIT_BUDGET
+    record = last_record()
+    assert (record["status"], record["reason"]) == ("failed", "call_ceiling")
+    lines = by_case(export(tmp_path, record["run_id"]))
+    assert [line["observation_status"] for line in lines.values()] == ["failed", "produced", "missing"]
+    assert lines["D01"]["metadata"]["reason"] == external.MALFORMED_REPLY
+
+
+def test_under_a_seconds_only_cap_a_run_without_token_counts_stops_at_the_duration(workload, tmp_path):
+    allow_external(max_seconds=1.5)
+    plan = Plan(tmp_path, D01="slow", D02="slow", D03="slow")
+    assert run(workload, "--command", command_for(plan), "--repeats", "10") == cli.EXIT_BUDGET
+    record = last_record()
+    assert (record["status"], record["reason"]) == ("failed", "duration_ceiling")
+    lines = export(tmp_path, record["run_id"])
+    statuses = [line["observation_status"] for line in lines]
+    # Each call takes 0.4 seconds: some pairs are answered, none passes the token ceiling, and the rest are missing at the duration.
+    assert statuses[0] == "produced" and statuses[-1] == "missing"
+    assert {line["metadata"]["reason"] for line in lines if line["observation_status"] == "missing"} == {"duration_ceiling"}
+    assert "token_ceiling" not in {line["metadata"].get("reason") for line in lines}
+
+
+def test_under_a_token_cap_a_reply_without_token_counts_stops_the_run_at_the_next_pair(workload, tmp_path):
+    allow_external(max_tokens=1000)
+    plan = Plan(tmp_path, D01="no_usage")
+    assert run(workload, "--command", command_for(plan)) == cli.EXIT_BUDGET
+    record = last_record()
+    assert (record["status"], record["reason"]) == ("failed", "token_ceiling")
+    lines = by_case(export(tmp_path, record["run_id"]))
+    assert [line["observation_status"] for line in lines.values()] == ["produced", "missing", "missing"]
+    assert len(plan.requests()) == 1
+
+
+def test_the_budget_says_whether_a_token_bound_applies_to_an_entry():
+    limits = budget.load()
+    data = json.loads(Path("budget.json").read_text(encoding="utf-8"))
+    data["unpriced"] = {"a": {"reason": "r", "max_calls": 2}, "b": {"reason": "r", "max_seconds": 3}, "c": {"reason": "r", "max_tokens": 5}}
+    limits = budget.parse(json.dumps(data).encode(), "budget.json")
+    assert [limits.terms(name).token_cap for name in ("a", "b", "c")] == [False, False, True]
+    assert limits.terms(next(iter(limits.prices))).token_cap is True
