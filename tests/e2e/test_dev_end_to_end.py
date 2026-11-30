@@ -13,8 +13,8 @@ from pathlib import Path
 
 import pytest
 
-from agentkit import conductor, harness
-from agentkit.adapters import RunStopped
+from agentkit import budget, conductor, harness
+from agentkit.adapters import RunStopped, live
 from agentkit.adapters.scripted import Answer, ScriptedAdapter
 from agentkit.rules import KEEP_HIGHER_DEV_SCORE, keep_higher_dev_score
 
@@ -280,4 +280,44 @@ def test_an_export_with_failed_and_missing_lines_is_imported_by_hypotrail_with_t
     assert counts == {"produced": 26, "failed": 1, "missing": 3}
     imported = import_counts(commands, hypotrail, workload_dir, tmp_path, out)
     assert f"{counts['produced']} Episodes produced, {counts['failed']} failed, {counts['missing']} missing" in imported.stdout, imported.stdout + imported.stderr
+    assert imported.returncode == 0, imported.stderr
+
+
+class FakeAnthropic:
+    """Stands for the Anthropic client of an unpriced model: answers every call, and advances `clock` by one second per call."""
+
+    def __init__(self, clock: list[float]):
+        self.clock, self.calls = clock, 0
+
+    def complete(self, model: str, prompt: str, max_tokens: int):
+        self.calls += 1
+        self.clock[0] += 1.0
+        return live.Completion(f"An answer to: {prompt}", 10, 20, "end_turn")
+
+
+@pytest.mark.parametrize(("caps", "reason"), [
+    pytest.param({"max_calls": 5}, "call_ceiling", id="calls"),
+    pytest.param({"max_seconds": 4.5}, "duration_ceiling", id="seconds"),
+])
+def test_an_unpriced_export_stopped_at_a_cap_is_imported_by_hypotrail_with_unknown_costs(workload_dir, tmp_path, monkeypatch, caps, reason):
+    model = "claude-unpriced-fake"
+    limits = json.loads(Path("budget.json").read_text(encoding="utf-8"))
+    Path("budget.json").write_text(json.dumps(limits | {"unpriced": {model: {"reason": "Caps for the test", **caps}}}), encoding="utf-8")
+    clock = [1000.0]
+    monkeypatch.setattr(budget, "monotonic", lambda: clock[0])
+    client = FakeAnthropic(clock)
+    hypotrail = hypotrail_command()
+    workload = json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))
+    commands = Commands(tmp_path, workload_dir / workload["references"])
+    run_id = harness.run(workload_dir, "dev", live.LiveAdapter(model, client))
+    assert client.calls == 5
+    out = tmp_path / "export"
+    result = commands.run([*agentkit_command(), "export", "--run", run_id, "--out", str(out)], "agentkit-export")
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [json.loads(text) for text in (out / "answers.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert Counter(line["observation_status"] for line in lines) == {"produced": 5, "missing": 25}
+    assert {line["usage"][model]["cost_usd"] for line in lines[:5]} == {None}
+    assert {line["metadata"]["reason"] for line in lines[5:]} == {reason}
+    imported = import_counts(commands, hypotrail, workload_dir, tmp_path, out)
+    assert "5 Episodes produced, 0 failed, 25 missing" in imported.stdout, imported.stdout + imported.stderr
     assert imported.returncode == 0, imported.stderr
