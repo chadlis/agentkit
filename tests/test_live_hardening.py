@@ -17,7 +17,8 @@ from agentkit.adapters import live
 from agentkit.cli import main
 from agentkit.ledger import read_records
 from test_budget import write_budget
-from test_live import KEY_VARIABLE, MODEL, PRICE, five_cases, live_run  # noqa: F401  (five_cases is a fixture)
+from agentkit.cases import Case
+from test_live import KEY_VARIABLE, MODEL, PRICE, SYSTEM_TEXT, five_cases, live_run  # noqa: F401  (five_cases is a fixture)
 
 ROOMY = {"calls": 50, "tokens": 100000, "usd": 10}
 
@@ -43,7 +44,7 @@ class Replies:
     def __init__(self, key: str):
         self.key = key
 
-    def complete(self, model, prompt, max_tokens):
+    def complete(self, model, prompt, max_tokens, system=None, history=()):
         Replies.calls.append({"prompt": prompt, "max_tokens": max_tokens})
         outcome = Replies.outcomes.pop(0) if Replies.outcomes else (Replies.then if Replies.then is not None else ok(f"an answer to: {prompt}"))
         if isinstance(outcome, BaseException):
@@ -148,8 +149,8 @@ def test_every_attempt_counts_against_the_call_ceiling_and_a_retry_it_blocks_lea
 
 
 def test_an_attempt_without_a_reply_is_charged_its_whole_bound_against_the_token_ceiling(five_cases, replies):
-    # The prompt "Question 1?" bounds the input at 11 + 16 tokens; a timed-out attempt may have been processed, so its bound is charged.
-    bound = len("Question 1?") + live.FRAMING_TOKENS
+    # The system text and the prompt "Question 1?" bound the input, each with its framing; a timed-out attempt may have been processed, so its bound is charged.
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
     write_budget(live={"calls": 50, "tokens": (bound + live.MAX_OUTPUT_TOKENS) + bound + live.MIN_OUTPUT_TOKENS + 5, "usd": 10}, prices={MODEL: PRICE})
     replies.play(TimeoutError("timed out"))
     assert live_run(five_cases, "--live") == 8
@@ -160,7 +161,7 @@ def test_an_attempt_without_a_reply_is_charged_its_whole_bound_against_the_token
 
 
 def test_an_http_status_is_not_charged_tokens(five_cases, replies):
-    bound = len("Question 1?") + live.FRAMING_TOKENS
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
     tokens = bound + live.MIN_OUTPUT_TOKENS + 1
     write_budget(live={"calls": 50, "tokens": tokens, "usd": 10}, prices={MODEL: PRICE})
     replies.play(http_error(429), then=ok(input_tokens=1, output_tokens=1))
@@ -328,7 +329,7 @@ def test_a_client_error_line_keeps_the_status_and_the_providers_error(five_cases
 
 
 def test_every_live_line_says_what_its_attempts_charged_the_ceiling(five_cases, replies, tmp_path):
-    bound = len("Question 1?") + live.FRAMING_TOKENS
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     replies.play(TimeoutError("timed out"), http_error(429))
     assert live_run(five_cases, "--live") == 0
@@ -358,7 +359,7 @@ def test_a_request_that_never_reached_the_provider_is_charged_nothing(five_cases
 
 
 def test_a_tls_error_while_reading_the_reply_is_charged_its_whole_bound(five_cases, replies, tmp_path):
-    bound = len("Question 1?") + live.FRAMING_TOKENS
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     # Raised by getresponse() or read(): the request was written, and the provider may have processed and billed it.
     replies.play(ssl.SSLEOFError("EOF occurred in violation of protocol"), ssl.SSLError("record layer failure"))
@@ -402,7 +403,7 @@ def test_the_client_sends_through_the_marking_tls_context(monkeypatch):
 
 
 def test_a_malformed_reply_with_tokens_records_them_and_one_without_is_charged_its_bound(five_cases, replies, tmp_path):
-    bound = len("Question 1?") + live.FRAMING_TOKENS
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     replies.play(live.MalformedReply("no blocks", 3, 4))
     live_run(five_cases, "--live")

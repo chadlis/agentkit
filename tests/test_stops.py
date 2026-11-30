@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def workload(directory: Path, fixtures: dict[str, list[str]], partition: str = "dev") -> Path:
     """A Workload of 5 Cases, C1 to C5, of `partition`, and one fixture per name: the observation status of each Case in turn, `None` for a Case the fixture holds no answer for."""
     directory.mkdir()
-    (directory / "workload.json").write_text(json.dumps({"cases": {partition: "cases.jsonl"}}), encoding="utf-8")
+    (directory / "workload.json").write_text(json.dumps({"cases": {partition: "cases.jsonl"}, "configurations": {"external": {"system_text": "You are a data assistant, for the test."}}}), encoding="utf-8")
     rows = [{"case_id": f"C{number}", "question": f"Question {number}?", "group": "g", "family": "f"} for number in range(1, 6)]
     (directory / "cases.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     (directory / "fixtures").mkdir()

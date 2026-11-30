@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from agentkit import budget, evaluator, ledger, stops
+from agentkit import budget, evaluator, history_check, ledger, stops
 from agentkit.adapters import RunStopped
 from agentkit.cases import WorkloadError, read_cases
 
@@ -65,6 +65,7 @@ def run(workload_dir: Path, partition: str, adapter, ledger_dir: Path = ledger.L
     A `failed` answer without `metadata.reason` closes the run `failed` without a reason, which is never exported, and raises `WorkloadError`.
     A completed run that fires a rule of `stops.json` writes its stop file, and its record names the stop.
     Every Case is run `repeats` times, repeat 0 to `repeats` - 1; fewer than 1 is invalid input, refused before anything is recorded.
+    A Cases file whose history cannot be sent (`cases.HistoryError`), an adapter with a `check_cases` that refuses the Cases, or a history Hypotrail's pre-flight check refuses against the References (`history_check`), raises before the run is recorded.
     An adapter with a `close` is closed when the run ends, however it ends."""
     if type(repeats) is not int or repeats < 1:
         raise WorkloadError(f"repeats must be an integer of at least 1, not {repeats!r}")
@@ -80,7 +81,14 @@ def run(workload_dir: Path, partition: str, adapter, ledger_dir: Path = ledger.L
 def _run(workload_dir: Path, partition: str, adapter, ledger_dir: Path, budget_file: Path, repeats: int) -> str:
     refuse_held_out(partition, adapter.name, adapter.settings, ledger_dir)
     limits, rules, records = admit(partition, adapter, ledger_dir, budget_file)
-    pairs = [(case, repeat) for case in read_cases(workload_dir, partition) for repeat in range(repeats)]
+    cases = read_cases(workload_dir, partition)
+    check = getattr(adapter, "check_cases", None)
+    if check is not None:
+        # A replaying adapter whose declared history_source contradicts the Cases it holds answers for is refused here, before the run is recorded.
+        check(cases)
+    # Every history the run would send is checked against the References first, by Hypotrail in its own process: the kit never opens them.
+    history_check.check(workload_dir, partition, cases)
+    pairs = [(case, repeat) for case in cases for repeat in range(repeats)]
     run_id = ledger.open_run(
         ledger_dir,
         partition=partition,

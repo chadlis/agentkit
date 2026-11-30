@@ -1,4 +1,4 @@
-"""The external adapter end to end: `agentkit export` of the twin's dev set through the `command` form, the fake assistant of `tests/fake_assistant.py` answering, then Hypotrail's `init`, `import agent` and `assess` at the pinned commit. No request holds a reference text of the Workload, and the kit never opens its References file. Offline; no model call."""
+"""The external adapter end to end: `agentkit export` of the twin's dev set through the `command` form, the fake assistant of `tests/fake_assistant.py` answering, then Hypotrail's `init`, `import agent` and `assess` at the pinned commit. No request holds the Reference of the Case it asks; an earlier Case's reference text reaches a request only as a turn of the frozen history the Workload declares (D-154, clarified 2026-11-26); and the kit never opens the References file. Offline; no model call."""
 
 import json
 import sys
@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FAKE = ROOT / "tests" / "fake_assistant.py"
 
 
-def test_an_external_export_is_imported_and_assessed_by_hypotrail_and_no_request_holds_a_reference(workload_dir, tmp_path):
+def test_an_external_export_is_imported_and_assessed_by_hypotrail_and_no_request_holds_its_own_reference(workload_dir, tmp_path):
     hypotrail = hypotrail_command()
     examples = str(workload_dir.parent)
     workload = json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))
@@ -36,13 +36,26 @@ def test_an_external_export_is_imported_and_assessed_by_hypotrail_and_no_request
 
     requests = [json.loads(text) for text in log.read_text(encoding="utf-8").splitlines()]
     assert len(requests) == 30
-    texts = [json.loads(text)["reference_text"] for text in references.read_text(encoding="utf-8").splitlines() if text.strip()]
-    sent = log.read_text(encoding="utf-8")
-    assert texts and [text for text in texts if json.dumps(text)[1:-1] in sent or text in sent] == []
+    texts = {record["case_id"]: record["reference_text"] for record in map(json.loads, references.read_text(encoding="utf-8").splitlines()) if "reference_text" in record}
+    cases = {case["case_id"]: case for case in map(json.loads, (workload_dir / workload["cases"]["dev"]).read_text(encoding="utf-8").splitlines())}
+    assert texts and len(requests) == len(cases)
+    for request in requests:
+        # The Reference of the Case asked is in no field of its request.
+        own = texts[request["case_id"]]
+        assert own not in json.dumps(request, ensure_ascii=False) and json.dumps(own)[1:-1] not in json.dumps(request)
+        # Any other reference text is a turn of the history the Workload declares for this Case, as declared, and nowhere else.
+        declared = [{"role": turn["role"], "text": turn["content"]} for turn in cases[request["case_id"]].get("history", [])]
+        assert request["history"] == declared
+        outside = json.dumps({key: value for key, value in request.items() if key != "history"}, ensure_ascii=False)
+        assert [case_id for case_id, text in texts.items() if text in outside] == []
+    # The six follow-up Cases of the twin, D25 to D30, were sent their history; the others none.
+    assert [request["case_id"] for request in requests if request["history"]] == [f"D{number}" for number in range(25, 31)]
 
     lines = [json.loads(text) for text in (out / "answers.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [line["observation_status"] for line in lines].count("failed") == 1
     assert {line["settings"]["adapter"] for line in lines} == {"external"}
+    assert {(line["settings"]["configuration"], line["settings"]["history_source"]) for line in lines} == {("external", "scripted")}
+    assert {line["case_id"]: line["metadata"]["history_source"] for line in lines if line["metadata"]["history_source"] == "scripted"}.keys() == {f"D{number}" for number in range(25, 31)}
 
     study = str(tmp_path / "study")
     init = json_out(commands.run([*hypotrail, "init", "--workload", "chinook_prose", "--study", study, "--examples-dir", examples, "--json"], "hypotrail-init"))

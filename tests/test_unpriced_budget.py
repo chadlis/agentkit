@@ -13,7 +13,8 @@ from agentkit.adapters.scripted import Answer
 from agentkit.cli import main
 from agentkit.ledger import read_records
 from test_budget import write_budget
-from test_live import KEY_VARIABLE, MODEL, PRICE, FakeClient, fake_client, five_cases, live_run  # noqa: F401 (fixtures)
+from agentkit.cases import Case
+from test_live import KEY_VARIABLE, MODEL, PRICE, SYSTEM_TEXT, FakeClient, fake_client, five_cases, live_run  # noqa: F401 (fixtures)
 
 ROOMY = {"calls": 100, "tokens": 1_000_000, "usd": 10}
 REASON = "Caps for a model with no known price, for the test"
@@ -117,12 +118,13 @@ def test_an_unpriced_model_stops_at_its_call_cap_and_the_remaining_pairs_are_mis
 
 
 def test_an_unpriced_model_stops_at_its_token_cap(five_cases, fake_client, monkeypatch, tmp_path):
-    # Each question ("Question 1?") is 11 bytes, bounded at 11 + 16 input tokens; each fake call counts 10 + 20 = 30 tokens.
-    # The first call leaves 70 - 30 = 40, and 40 - 27 = 13 output tokens is below the 16 a call needs.
-    write_budget(live=ROOMY, prices={}, unpriced={MODEL: unpriced(max_tokens=70)})
+    # The system text and the question ("Question 1?") bound the input, each with its framing; each fake call counts 10 + 20 = 30 tokens.
+    # A cap of that bound + 43 gives the first call 43 output tokens; it leaves 13 + the bound, and 13 is below the 16 a call needs.
+    bound = live.request_bound(SYSTEM_TEXT, Case("C1", "Question 1?", "g", "f"))
+    write_budget(live=ROOMY, prices={}, unpriced={MODEL: unpriced(max_tokens=bound + 43)})
     monkeypatch.setenv(KEY_VARIABLE, "not-a-real-key")
     assert live_run(five_cases, "--live") == 8
-    assert len(fake_client) == 1 and fake_client[0]["max_tokens"] == 70 - 27
+    assert len(fake_client) == 1 and fake_client[0]["max_tokens"] == 43
     [record] = read_records()
     assert (record["status"], record["reason"]) == ("failed", "token_ceiling")
     lines = exported(record["run_id"], tmp_path / "out")
@@ -146,9 +148,9 @@ def clock(monkeypatch) -> Clock:
     monkeypatch.setattr(budget, "monotonic", ticking)
 
     class SlowClient(FakeClient):
-        def complete(self, model, prompt, max_tokens):
+        def complete(self, model, prompt, max_tokens, system=None, history=()):
             ticking.now += 1.0
-            return super().complete(model, prompt, max_tokens)
+            return super().complete(model, prompt, max_tokens, system, history)
 
     monkeypatch.setattr(live, "AnthropicClient", SlowClient, raising=False)
     return ticking
@@ -170,11 +172,11 @@ def test_an_unpriced_model_stops_at_its_duration_cap(five_cases, fake_client, cl
 class FailingFirst(FakeClient):
     """Fails the first attempt with a server error, which is retried, then answers."""
 
-    def complete(self, model, prompt, max_tokens):
+    def complete(self, model, prompt, max_tokens, system=None, history=()):
         if not FakeClient.calls:
             FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
             raise urllib.error.HTTPError(live.MESSAGES_URL, 500, "Server Error", None, None)
-        return super().complete(model, prompt, max_tokens)
+        return super().complete(model, prompt, max_tokens, system, history)
 
 
 def test_a_failed_attempt_counts_against_the_call_cap(five_cases, fake_client, monkeypatch, tmp_path):
@@ -195,7 +197,7 @@ def test_a_retry_the_duration_cap_would_wait_past_is_refused_and_not_waited_for(
     monkeypatch.setattr(live, "sleep", waits.append)
 
     class AsksToWait(FakeClient):
-        def complete(self, model, prompt, max_tokens):
+        def complete(self, model, prompt, max_tokens, system=None, history=()):
             FakeClient.calls.append({"model": model, "prompt": prompt, "max_tokens": max_tokens})
             raise urllib.error.HTTPError(live.MESSAGES_URL, 429, "Too Many Requests", {"retry-after": "30"}, None)
 

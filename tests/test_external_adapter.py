@@ -5,7 +5,6 @@ import json
 import socket
 import sys
 import threading
-from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,7 +14,7 @@ import pytest
 
 from agentkit import budget, cli, harness, ledger
 from agentkit.adapters import external
-from agentkit.cases import Case
+from agentkit.cases import Case, Turn
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE = Path(fake_assistant.__file__).resolve()
@@ -147,7 +146,7 @@ def test_the_command_form_starts_one_process_for_the_run_and_exports_its_produce
     assert {line["origin"] for line in lines.values()} == {"external_run"}
     # The export declares the adapter, its form, the producer and the command's SHA-256; never the command itself.
     settings = {json.dumps(line["settings"], sort_keys=True) for line in lines.values()}
-    assert settings == {json.dumps({"adapter": "external", "form": "command", "producer": "command", "target_sha256": hashlib.sha256(command.encode()).hexdigest()}, sort_keys=True)}
+    assert settings == {json.dumps({"adapter": "external", "form": "command", "producer": "command", "target_sha256": hashlib.sha256(command.encode()).hexdigest(), "history_source": "scripted"}, sort_keys=True)}
     assert str(plan.path) not in (Path("ledger") / "runs.jsonl").read_text(encoding="utf-8")
     assert str(plan.path) not in (tmp_path / f"out-{record['run_id']}" / "answers.jsonl").read_text(encoding="utf-8")
     # One request per pair, all to the same process, and each one an agent-call/1 request.
@@ -236,7 +235,7 @@ def test_the_http_form_posts_once_per_call_to_its_url_and_exports_produced_and_f
     lines = by_case(export(tmp_path, last_record()["run_id"]))
     assert [line["observation_status"] for line in lines.values()] == ["produced", "failed", "produced"]
     assert lines["D02"]["metadata"]["reason"] == "fake_failure"
-    assert lines["D01"]["settings"] == {"adapter": "external", "form": "http", "producer": "http", "target_sha256": hashlib.sha256(server["url"].encode()).hexdigest()}
+    assert lines["D01"]["settings"] == {"adapter": "external", "form": "http", "producer": "http", "target_sha256": hashlib.sha256(server["url"].encode()).hexdigest(), "history_source": "scripted"}
     assert [entry["case_id"] for entry in plan.requests()] == ["D01", "D02", "D03"]
 
 
@@ -275,7 +274,7 @@ def test_the_python_form_answers_through_its_class(workload, tmp_path, monkeypat
     assert run(workload, "--python", "fake_assistant:FakeAssistant") == cli.EXIT_STOP
     lines = by_case(export(tmp_path, last_record()["run_id"]))
     assert [line["observation_status"] for line in lines.values()] == ["produced", "failed", "produced"]
-    assert lines["D01"]["settings"] == {"adapter": "external", "form": "python", "producer": "fake-assistant", "target_sha256": hashlib.sha256(b"fake_assistant:FakeAssistant").hexdigest()}
+    assert lines["D01"]["settings"] == {"adapter": "external", "form": "python", "producer": "fake-assistant", "target_sha256": hashlib.sha256(b"fake_assistant:FakeAssistant").hexdigest(), "history_source": "scripted"}
 
 
 @pytest.mark.parametrize(("behaviour", "reason"), [
@@ -320,11 +319,7 @@ def test_a_declared_configuration_sends_its_system_text_and_the_export_declares_
 
 
 def test_a_request_holds_the_cases_history_in_order_and_nothing_else_of_the_case():
-    @dataclass(frozen=True)
-    class FollowUp(Case):
-        history: tuple = ()
-
-    case = FollowUp("D25", "And for January?", "g9", "follow_up", ({"role": "user", "text": "Q1", "from_case": "D01"}, {"role": "assistant", "text": "A1"}))
+    case = Case("D25", "And for January?", "g9", "follow_up", (Turn("user", "Q1"), Turn("assistant", "A1", "D01")))
     request = external.build_request(case, 1, {"adapter": "external"})
     assert request == {"schema_version": "agent-call/1", "case_id": "D25", "repeat": 1, "question": "And for January?",
                        "history": [{"role": "user", "text": "Q1"}, {"role": "assistant", "text": "A1"}], "settings": {"adapter": "external"}}

@@ -26,6 +26,8 @@ import os, sys
 
 _log = os.environ["AGENTKIT_AUDIT_LOG"]
 _watched = os.environ.get("AGENTKIT_AUDIT_WATCH")
+# The first process that loads this file is the command the test runs; the processes it starts inherit its id.
+_root = os.environ.setdefault("AGENTKIT_AUDIT_ROOT", str(os.getpid()))
 
 
 def _write(text):
@@ -38,7 +40,8 @@ def _hook(event, args):
         _write(f"{event} {args[1:]!r}")
     elif event == "open" and _watched and isinstance(args[0], (str, bytes, os.PathLike)):
         if os.path.realpath(os.fsdecode(args[0])) == _watched:
-            _write(f"open {_watched}")
+            # The command's own process, by its id; any other is a child it started, such as Hypotrail's pre-flight check of the histories.
+            _write(f"open {_watched}" if str(os.getpid()) == _root else f"child-open {_watched}")
 
 
 sys.addaudithook(_hook)
@@ -75,11 +78,20 @@ class Commands:
         env = {key: value for key, value in os.environ.items() if key != "HYPOTRAIL_ANTHROPIC_API_KEY"} | (env or {})
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.audit), env.get("PYTHONPATH")]))
         env["AGENTKIT_AUDIT_LOG"] = str(self.audit / f"{log}.log")
+        env.pop("AGENTKIT_AUDIT_ROOT", None)
         if watch_references:
             env["AGENTKIT_AUDIT_WATCH"] = self.references
         return subprocess.run(command, cwd=self.cwd, env=env, capture_output=True, text=True, timeout=600)
 
     def log(self, name: str) -> list[str]:
+        """What the process logged: its socket calls and its own opens of the watched References; not a child process's opens, which `child_opens` gives."""
+        return [line for line in self._lines(name) if not line.startswith("child-open ")]
+
+    def child_opens(self, name: str) -> list[str]:
+        """The opens of the watched References by a process the command started, such as Hypotrail's pre-flight check of the histories."""
+        return [line for line in self._lines(name) if line.startswith("child-open ")]
+
+    def _lines(self, name: str) -> list[str]:
         path = self.audit / f"{name}.log"
         return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
 
@@ -289,7 +301,7 @@ class FakeAnthropic:
     def __init__(self, clock: list[float]):
         self.clock, self.calls = clock, 0
 
-    def complete(self, model: str, prompt: str, max_tokens: int):
+    def complete(self, model: str, prompt: str, max_tokens: int, system: str | None = None, history: tuple = ()):
         self.calls += 1
         self.clock[0] += 1.0
         return live.Completion(f"An answer to: {prompt}", 10, 20, "end_turn")
@@ -309,7 +321,7 @@ def test_an_unpriced_export_stopped_at_a_cap_is_imported_by_hypotrail_with_unkno
     hypotrail = hypotrail_command()
     workload = json.loads((workload_dir / "workload.json").read_text(encoding="utf-8"))
     commands = Commands(tmp_path, workload_dir / workload["references"])
-    run_id = harness.run(workload_dir, "dev", live.LiveAdapter(model, client))
+    run_id = harness.run(workload_dir, "dev", live.LiveAdapter(model, client, live.configuration_text(workload_dir, live.CONFIGURATION)))
     assert client.calls == 5
     out = tmp_path / "export"
     result = commands.run([*agentkit_command(), "export", "--run", run_id, "--out", str(out)], "agentkit-export")
