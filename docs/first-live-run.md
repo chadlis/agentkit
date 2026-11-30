@@ -69,7 +69,7 @@ uv run --locked --no-sync python -m hypotrail import agent --study first-live-st
 uv run --locked --no-sync python -m hypotrail assess --study first-live-study --observations OBSERVATION_SET --scorer text_facts_v1 --references REFERENCES_ID --examples-dir hypotrail/examples --json
 ```
 
-`REFERENCES_ID` is the `references_id` that `init` prints. `OBSERVATION_SET` is the id printed after "Observation set" by `import agent`. The kit never reads the References; only Hypotrail does. `ledger/`, `first-live/` and the Study are not committed.
+`REFERENCES_ID` is the `references_id` that `init` prints. `OBSERVATION_SET` is the id printed after "Observation set" by `import agent`. The kit never reads the References; only Hypotrail does. Before the run's first call, Hypotrail also checks the follow-up Cases' histories against them, in its own process (`docs/design.md`, section 2.5): the run needs Hypotrail installed for the kit's Python or named in `AGENTKIT_HYPOTRAIL_PYTHON`, or it exits 2 with `HISTORY_CHECK_UNAVAILABLE`. `ledger/`, `first-live/` and the Study are not committed.
 
 ## The stop rule
 

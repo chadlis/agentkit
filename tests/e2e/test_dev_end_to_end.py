@@ -38,7 +38,8 @@ def _hook(event, args):
         _write(f"{event} {args[1:]!r}")
     elif event == "open" and _watched and isinstance(args[0], (str, bytes, os.PathLike)):
         if os.path.realpath(os.fsdecode(args[0])) == _watched:
-            _write(f"open {_watched}")
+            # The kit's own process is the `agentkit` command; any other is a child it started, such as Hypotrail's pre-flight check of the histories.
+            _write(f"open {_watched}" if os.path.basename(sys.argv[0]) == "agentkit" else f"child-open {_watched}")
 
 
 sys.addaudithook(_hook)
@@ -80,6 +81,14 @@ class Commands:
         return subprocess.run(command, cwd=self.cwd, env=env, capture_output=True, text=True, timeout=600)
 
     def log(self, name: str) -> list[str]:
+        """What the process logged: its socket calls and its own opens of the watched References; not a child process's opens, which `child_opens` gives."""
+        return [line for line in self._lines(name) if not line.startswith("child-open ")]
+
+    def child_opens(self, name: str) -> list[str]:
+        """The opens of the watched References by a process the command started, such as Hypotrail's pre-flight check of the histories."""
+        return [line for line in self._lines(name) if line.startswith("child-open ")]
+
+    def _lines(self, name: str) -> list[str]:
         path = self.audit / f"{name}.log"
         return path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
 

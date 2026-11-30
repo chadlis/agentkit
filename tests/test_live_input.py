@@ -2,6 +2,9 @@
 
 import json
 
+import pytest
+
+from agentkit import history_check
 from agentkit.adapters import agent, live
 from agentkit.cases import Case, Turn
 from agentkit.ledger import read_records
@@ -12,6 +15,19 @@ from test_tool_agent import MODEL, PRICE, ROOMY, SYSTEM_TEXT, exported, fake, li
 HISTORY_USER = "Which invoices did customer 1 receive?"
 HISTORY_TEXT = "Customer 1 received invoice 10 and invoice 11."
 FOLLOW_UP = "And what was its total?"
+
+
+@pytest.fixture
+def stand_in_check(monkeypatch) -> list[tuple]:
+    """Hypotrail's pre-flight check of the histories (`agentkit.history_check`), replaced by a stand-in that passes and records what it was asked: these synthetic Workloads have no References file for Hypotrail to read. The real check runs against the twin, in `tests/test_follow_up_history.py` and `tests/e2e/test_follow_up_end_to_end.py`."""
+    asked: list[tuple] = []
+
+    def run_check(workload_dir, partition):
+        asked.append((workload_dir, partition))
+        return {"ok": True}
+
+    monkeypatch.setattr(history_check, "run_check", run_check)
+    return asked
 
 
 def with_a_follow_up(workload):
@@ -26,7 +42,7 @@ def with_a_follow_up(workload):
     return workload
 
 
-def test_live_sends_the_system_text_then_the_history_then_the_question(workload, fake_client, monkeypatch, tmp_path):
+def test_live_sends_the_system_text_then_the_history_then_the_question(workload, fake_client, monkeypatch, tmp_path, stand_in_check):
     with_a_follow_up(workload)
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     monkeypatch.setenv("AGENTKIT_ANTHROPIC_API_KEY", "not-a-real-key")
@@ -66,7 +82,7 @@ def test_live_needs_the_workloads_external_system_text(workload, fake_client, mo
     assert (simple_run(workload, "--live"), fake_client) == (2, [])
 
 
-def test_live_tools_sends_the_workloads_system_text_then_the_history_then_the_question(workload, fake, tmp_path):
+def test_live_tools_sends_the_workloads_system_text_then_the_history_then_the_question(workload, fake, tmp_path, stand_in_check):
     with_a_follow_up(workload)
     write_budget(live=ROOMY, prices={MODEL: PRICE})
     assert tools_run(workload, "--live") == 0

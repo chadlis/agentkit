@@ -7,7 +7,7 @@ from pathlib import Path
 import fake_assistant
 import pytest
 
-from agentkit import cases
+from agentkit import cases, history_check
 from agentkit.adapters import agent, external, live
 from agentkit.cases import Case, HistoryError, Turn, read_cases
 from agentkit.cli import main
@@ -16,7 +16,7 @@ from conftest import CHECKOUT
 from test_budget import write_budget
 from test_export import references_guard
 from test_inspect_agent import inspect_run, need_inspect
-from test_live_input import FOLLOW_UP, HISTORY_TEXT, HISTORY_USER, with_a_follow_up
+from test_live_input import FOLLOW_UP, HISTORY_TEXT, HISTORY_USER, stand_in_check, with_a_follow_up  # noqa: F401 (the fixture)
 from test_tool_agent import C1_SCRIPT, MODEL, PRICE, ROOMY, exported, fake, scripted_run, text_reply, workload, write_script  # noqa: F401 (the fixtures)
 
 FOLLOW_UPS = [f"D{number}" for number in range(25, 31)]
@@ -84,7 +84,7 @@ def test_a_run_whose_case_shows_its_own_reference_exits_2_with_nothing_recorded_
 # The external adapter.
 
 
-def test_an_external_request_for_a_follow_up_holds_the_system_text_the_history_then_the_question_and_one_without_an_empty_history(workload, tmp_path):
+def test_an_external_request_for_a_follow_up_holds_the_system_text_the_history_then_the_question_and_one_without_an_empty_history(workload, tmp_path, stand_in_check):
     with_a_follow_up(workload)
     log = tmp_path / "requests.jsonl"
     plan = tmp_path / "plan.json"
@@ -107,7 +107,7 @@ def test_an_external_request_for_a_follow_up_holds_the_system_text_the_history_t
 # The replaying adapters declare history_source as their files do, and are held to it.
 
 
-def test_scripted_tools_declares_scripted_by_default_and_its_episode_holds_the_history_before_the_question(workload, tmp_path):
+def test_scripted_tools_declares_scripted_by_default_and_its_episode_holds_the_history_before_the_question(workload, tmp_path, stand_in_check):
     with_a_follow_up(workload)
     script = write_script(tmp_path / "script.jsonl", [{"case_id": "C2", "repeat": 0, "turns": [{"text": "Its total is 5.94."}]}])
     adapter = agent.build_scripted(script, workload, workload.parent / "small.sqlite")
@@ -124,7 +124,7 @@ def test_scripted_tools_declares_scripted_by_default_and_its_episode_holds_the_h
     ]
 
 
-def test_a_script_that_declares_no_history_and_replays_a_follow_up_case_is_refused_before_the_run_is_recorded(workload, tmp_path, capsys):
+def test_a_script_that_declares_no_history_and_replays_a_follow_up_case_is_refused_before_the_run_is_recorded(workload, tmp_path, capsys, stand_in_check):
     with_a_follow_up(workload)
     line = {"case_id": "C2", "repeat": 0, "turns": [{"text": "Its total is 5.94."}], "settings": {"history_source": "none"}}
     script = write_script(tmp_path / "script.jsonl", [C1_SCRIPT | {"settings": {"history_source": "none"}}, line])
@@ -136,7 +136,7 @@ def test_a_script_that_declares_no_history_and_replays_a_follow_up_case_is_refus
     assert {line["settings"]["history_source"] for line in exported(read_records()[-1]["run_id"], tmp_path / "out")} == {"none"}
 
 
-def test_the_scripted_adapter_keeps_the_fixtures_declaration_and_is_held_to_it(workload, tmp_path, capsys):
+def test_the_scripted_adapter_keeps_the_fixtures_declaration_and_is_held_to_it(workload, tmp_path, capsys, stand_in_check):
     with_a_follow_up(workload)
     (workload / "fixtures").mkdir()
     answer = {"repeat": 0, "observation_status": "produced", "raw_answer": "An authored answer.", "settings": {"history_source": "none"}}
@@ -202,7 +202,7 @@ def test_live_tools_sends_a_twin_follow_up_its_history_before_the_question(workl
     assert [line["case_id"] for line in lines if line["metadata"]["history_source"] == "scripted"] == FOLLOW_UPS
 
 
-def test_inspect_tools_gives_a_follow_up_its_history_as_sample_input_and_traces_only_the_scripts_turns(workload, tmp_path):
+def test_inspect_tools_gives_a_follow_up_its_history_as_sample_input_and_traces_only_the_scripts_turns(workload, tmp_path, stand_in_check):
     need_inspect()
     with_a_follow_up(workload)
     script = write_script(tmp_path / "script.jsonl", [{"case_id": "C2", "repeat": 0, "turns": [
@@ -218,3 +218,28 @@ def test_inspect_tools_gives_a_follow_up_its_history_as_sample_input_and_traces_
 
     [sample] = read_eval_log(line["metadata"]["inspect_log"]).samples
     assert [(message.role, message.text) for message in sample.input] == [("user", HISTORY_USER), ("assistant", HISTORY_TEXT), ("user", FOLLOW_UP)]
+
+
+# Hypotrail's pre-flight check of the histories (`agentkit.history_check`).
+
+
+def test_a_run_with_a_history_hypotrail_cannot_check_is_refused_before_anything_is_recorded(workload, fake, monkeypatch, capsys):
+    with_a_follow_up(workload)
+    monkeypatch.setenv(history_check.HYPOTRAIL_PYTHON, str(Path("no-such-python").resolve()))
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    assert main(["run", "--workload-dir", str(workload), "--set", "dev", "--adapter", "live-tools", "--model", MODEL, "--live", "--database", str(workload.parent / "small.sqlite")]) == 2
+    assert history_check.HISTORY_CHECK_UNAVAILABLE in capsys.readouterr().err
+    assert (fake.bodies, read_records()) == ([], [])
+
+
+def test_a_run_without_any_history_never_asks_hypotrail(workload, fake, monkeypatch):
+    monkeypatch.setenv(history_check.HYPOTRAIL_PYTHON, str(Path("no-such-python").resolve()))
+    write_budget(live=ROOMY, prices={MODEL: PRICE})
+    assert main(["run", "--workload-dir", str(workload), "--set", "dev", "--adapter", "live-tools", "--model", MODEL, "--live", "--database", str(workload.parent / "small.sqlite")]) == 0
+
+
+def test_hypotrails_verdict_is_reported_by_code_case_and_turn_only(monkeypatch):
+    monkeypatch.setattr(history_check, "run_check", lambda directory, partition: {"ok": False, "code": "HISTORY_SOURCE_MISMATCH", "case_id": "C2", "turn": 1, "from_case": "C1"})
+    with pytest.raises(HistoryError) as refused:
+        history_check.check(Path("w"), "dev", [Case("C2", "Q", "g", "f", (Turn("user", "U"),))])
+    assert refused.value.code == "HISTORY_SOURCE_MISMATCH" and "'C2'" in str(refused.value) and "turn 1" in str(refused.value)
